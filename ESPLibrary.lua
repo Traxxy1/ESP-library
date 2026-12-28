@@ -1458,7 +1458,7 @@ local function buildESP()
 		end
 	end
 
-	ESP._global.render = RunService.RenderStepped:Connect(function()
+	local function renderESP()
 		local S = ESP.Settings
 
 		if not S.MasterToggle then
@@ -1476,7 +1476,11 @@ local function buildESP()
 			lastUpdate = now
 		end
 
-		local cam = camera
+		-- Re-read the camera every frame. Games can swap cameras or apply an
+		-- over-the-shoulder aim offset after RenderStepped; reading it here,
+		-- after the camera update, keeps the ESP aligned while aiming.
+		local cam = Workspace.CurrentCamera or camera
+		if cam then camera = cam end
 		local localCharacter = ESP_LocalPlayer.Character
 		local localRoot = localCharacter and localCharacter:FindFirstChild("HumanoidRootPart")
 		if not cam or not localRoot then
@@ -1524,7 +1528,21 @@ local function buildESP()
 				end
 			end
 		end
-	end)
+	end
+
+	-- Run after the camera has updated (RenderStepped runs before the default
+	-- camera script), so aim-camera offsets are reflected in the projection.
+	if RunService.BindToRenderStep and Enum.RenderPriority then
+		local bindName = "ERLC_ESP_Render"
+		RunService:BindToRenderStep(bindName, Enum.RenderPriority.Last.Value, renderESP)
+		ESP._global.render = {
+			Disconnect = function()
+				RunService:UnbindFromRenderStep(bindName)
+			end,
+		}
+	else
+		ESP._global.render = RunService.RenderStepped:Connect(renderESP)
+	end
 
 	return ESP
 end
