@@ -879,10 +879,12 @@ local function buildESP()
 				end
 				setPos(d, "ToolTag", tag, centerX, belowY)
 				setVisible(d, "ToolTag", true)
+				-- Only reserve the row when a tool is actually shown, so an
+				-- empty tool slot doesn't leave a gap above the health text.
+				belowY = belowY + 16
 			else
 				setVisible(d, "ToolTag", false)
 			end
-			belowY = belowY + 16
 		else
 			setVisible(d, "ToolTag", false)
 		end
