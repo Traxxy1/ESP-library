@@ -598,7 +598,7 @@ local function buildESP()
 		losFilter[2] = character
 		params.FilterDescendantsInstances = losFilter
 
-		local origin = cam.Position
+		local origin = cam.CFrame.Position
 		local dir = root.Position - origin
 		if not Workspace:Raycast(origin, dir, params) then
 			return true
