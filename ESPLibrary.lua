@@ -1,5 +1,17 @@
 -- ERLC ESP Library
 -- Usage: local ESP = loadstring(game:HttpGet("https://raw.githubusercontent.com/Traxxy1/ESP-library/main/ESPLibrary.lua"))()
+--
+-- Features:
+--   Players: boxes (+ optional fill), name tags, team names, skeletons (R6/R15),
+--            health bars, health text, held tool, head dots, distances, tracers,
+--            Highlight chams, wall check, team check, team colors, display names.
+--   Instances: boxes, name tags, head dots, distances, tracers.
+--
+-- Performance notes:
+--   * Optional Drawing objects are created lazily, so disabled features allocate nothing.
+--   * Visible flags, positions, sizes, text, and line endpoints are cached so unchanged
+--     values never trigger a Drawing redraw.
+--   * Character parts, rig bones, and team info are resolved once and cached per player.
 
 local function buildESP()
 	local Drawing_new = Drawing.new
@@ -8,17 +20,49 @@ local function buildESP()
 	local Vector3_new = Vector3.new
 	local Color3_new = Color3.new
 	local Color3_fromRGB = Color3.fromRGB
+	local Instance_new = Instance.new
+	local RaycastParams_new = RaycastParams.new
 	local math_floor = math.floor
 	local math_huge = math.huge
 	local math_sqrt = math.sqrt
+	local math_clamp = math.clamp
 	local os_clock = os.clock
+	local table_create = table.create
 	local table_insert = table.insert
 	local table_clear = table.clear
 
 	local ESP_Players = game:GetService("Players")
 	local RunService = game:GetService("RunService")
 	local Teams = game:GetService("Teams")
+	local Workspace = workspace
 	local ESP_LocalPlayer = ESP_Players.LocalPlayer
+
+	local WHITE = Color3_new(1, 1, 1)
+	local BLACK = Color3_new(0, 0, 0)
+	local NO_TEAM_COLOR = Color3_fromRGB(160, 160, 160)
+	local TOOL_COLOR = Color3_fromRGB(255, 220, 120)
+	local HEALTH_GREEN = Color3_fromRGB(60, 220, 90)
+	local HEALTH_YELLOW = Color3_fromRGB(255, 200, 60)
+	local HEALTH_RED = Color3_fromRGB(240, 60, 60)
+
+	-- R15 and R6 bone layouts (1-based indices into the part list).
+	local R15_NAMES = {
+		"Head", "UpperTorso", "LowerTorso",
+		"LeftUpperArm", "LeftLowerArm", "LeftHand",
+		"RightUpperArm", "RightLowerArm", "RightHand",
+		"LeftUpperLeg", "LeftLowerLeg", "LeftFoot",
+		"RightUpperLeg", "RightLowerLeg", "RightFoot",
+	}
+	local R15_PAIRS = {
+		{ 1, 2 }, { 2, 3 },
+		{ 2, 4 }, { 4, 5 }, { 5, 6 },
+		{ 2, 7 }, { 7, 8 }, { 8, 9 },
+		{ 3, 10 }, { 10, 11 }, { 11, 12 },
+		{ 3, 13 }, { 13, 14 }, { 14, 15 },
+	}
+
+	local R6_NAMES = { "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg" }
+	local R6_PAIRS = { { 1, 2 }, { 2, 3 }, { 2, 4 }, { 2, 5 }, { 2, 6 } }
 
 	local ESP = {
 		Players = {},
@@ -31,24 +75,41 @@ local function buildESP()
 		Settings = {
 			MasterToggle = false,
 			playerBoxes = true,
+			playerBoxFill = false,          -- filled box behind the outline
+			boxFillTransparency = 0.75,
 			playerNameTags = true,
+			playerDisplayNames = false,     -- use DisplayName instead of Name
+			playerTeamNames = true,
+			playerTeamColors = false,       -- auto-color non-custom players by TeamColor
+			playerSkeletons = true,
+			playerHealthBars = true,
+			playerHealthText = false,
+			playerTools = false,            -- show equipped Tool name
 			playerHeadDots = false,
 			playerDistances = true,
 			playerTracers = false,
+			playerHighlights = false,       -- Highlight chams
+			highlightFillTransparency = 0.65,
+			highlightOutlineTransparency = 0,
+			teamCheck = false,              -- hide players on the local player's team
+			wallCheck = false,              -- hide players without line of sight
+			wallCheckInterval = 0.1,        -- seconds between raycasts per player
+			healthBarWidth = 3,
+			healthBarOffset = 6,
 			instanceBoxes = true,
 			instanceNameTags = true,
 			instanceHeadDots = false,
 			instanceDistances = true,
 			instanceTracers = false,
 			Thickness = 1.5,
-			MaxDistance = 0,     -- studs; 0 = unlimited
-			UpdateInterval = 0,  -- seconds between updates; 0 = every frame
+			MaxDistance = 0,                -- studs; 0 = unlimited
+			UpdateInterval = 0,             -- seconds between updates; 0 = every frame
 		},
 	}
 
-	local camera = workspace.CurrentCamera
-	ESP._global.cameraChanged = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-		local current = workspace.CurrentCamera
+	local camera = Workspace.CurrentCamera
+	ESP._global.cameraChanged = Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+		local current = Workspace.CurrentCamera
 		if current then camera = current end
 	end)
 
@@ -74,32 +135,21 @@ local function buildESP()
 			Thickness = ESP.Settings.Thickness,
 			Filled = false,
 			Visible = false,
+			ZIndex = 2,
 		})
 	end
 
-	local function createNameTag(color)
+	local function createText(color, size)
 		return createDrawing("Text", {
 			Visible = false,
 			Transparency = 1,
 			Color = color,
-			Size = 14,
+			Size = size or 14,
 			Font = Fonts.Plex,
 			Center = true,
 			Outline = true,
-			OutlineColor = Color3_fromRGB(0, 0, 0),
-		})
-	end
-
-	local function createDistance()
-		return createDrawing("Text", {
-			Visible = false,
-			Transparency = 1,
-			Color = Color3_new(1, 1, 1),
-			Size = 14,
-			Font = Fonts.Plex,
-			Center = true,
-			Outline = true,
-			OutlineColor = Color3_fromRGB(0, 0, 0),
+			OutlineColor = BLACK,
+			ZIndex = 3,
 		})
 	end
 
@@ -111,6 +161,7 @@ local function buildESP()
 			NumSides = 32,
 			Radius = 4,
 			Thickness = 1,
+			ZIndex = 3,
 		})
 	end
 
@@ -119,39 +170,237 @@ local function buildESP()
 			Visible = false,
 			Transparency = 1,
 			Color = color,
-			Thickness = 1.5,
+			Thickness = ESP.Settings.Thickness,
+			ZIndex = 2,
 		})
 	end
 
-	local DRAWING_KEYS = { "Box", "NameTag", "Distance", "HeadDot", "Tracer" }
+	local DRAWING_KEYS = {
+		"Box", "BoxFill", "NameTag", "TeamTag", "Distance", "ToolTag", "HealthText",
+		"HeadDot", "Tracer", "HealthBarBG", "HealthBarFill",
+	}
 
-	local function createDrawings(boxColor, nameColor)
+	local function createDrawings(color)
 		return {
-			Box = createBox(boxColor),
-			NameTag = createNameTag(nameColor),
-			Distance = createDistance(),
-			HeadDot = createHeadDot(boxColor),
-			Tracer = createTracer(boxColor),
-			_vis = { Box = false, NameTag = false, Distance = false, HeadDot = false, Tracer = false },
+			Box = createBox(color),
+			NameTag = createText(color, 14),
+			Distance = createText(WHITE, 14),
+			HeadDot = createHeadDot(color),
+			Tracer = createTracer(color),
+
+			-- Visibility cache, keyed by drawing name.
+			_vis = {
+				Box = false,
+				NameTag = false,
+				Distance = false,
+				HeadDot = false,
+				Tracer = false,
+			},
+			-- Position / size caches, keyed by drawing name.
+			_pos = {},
+			_size = {},
+			_tracerCache = {},
+			_lineCache = {},
+
+			-- Player state.
+			_color = color,
+			_customColor = nil,
+			_baseColor = WHITE,
+			_teamText = nil,
+			_teamColor = nil,
+			_nameText = nil,
 			_dist = -1,
 			_character = nil,
+			_humanoid = nil,
+			_root = nil,
+			_head = nil,
+			_toolText = nil,
+			_healthText = nil,
+			_healthColorIndex = 0,
+			_rigParts = nil,
+			_rigPairs = nil,
+			_rigPartCount = 0,
+			_rigNext = 0,
+			_skelSX = nil,
+			_skelSY = nil,
+			_skelSV = nil,
+			_skelLines = {},
+			_skelVis = {},
+			_skelShown = false,
+			_highlightOn = false,
+			_hlFillTrans = nil,
+			_hlOutlineTrans = nil,
+			_wallNext = 0,
+			_wallVisible = nil,
 		}
 	end
 
+	local function ensureText(d, key, color, size)
+		local obj = d[key]
+		if not obj then
+			obj = createText(color, size)
+			d[key] = obj
+			d._vis[key] = false
+		end
+		return obj
+	end
+
+	local function ensureBoxFill(d, transparency)
+		local obj = d.BoxFill
+		if not obj then
+			obj = createDrawing("Square", {
+				Color = d._color,
+				Filled = true,
+				Transparency = transparency,
+				Visible = false,
+				ZIndex = 1,
+			})
+			d.BoxFill = obj
+			d._vis.BoxFill = false
+			d._boxFillTransparency = transparency
+		end
+		return obj
+	end
+
+	local function ensureHealthBars(d)
+		if not d.HealthBarBG then
+			d.HealthBarBG = createDrawing("Square", {
+				Color = BLACK,
+				Filled = true,
+				Transparency = 0.35,
+				Visible = false,
+				ZIndex = 2,
+			})
+			d.HealthBarFill = createDrawing("Square", {
+				Color = HEALTH_GREEN,
+				Filled = true,
+				Transparency = 0,
+				Visible = false,
+				ZIndex = 3,
+			})
+			d._vis.HealthBarBG = false
+			d._vis.HealthBarFill = false
+		end
+	end
+
+	local function ensureHighlight(d, character)
+		local hl = d.Highlight
+		if hl and hl.Parent ~= character then
+			hl:Destroy()
+			hl = nil
+			d.Highlight = nil
+			d._highlightOn = false
+		end
+		if not hl then
+			if d._highlightUnsupported then return nil end
+			local ok, obj = pcall(Instance_new, "Highlight")
+			if not ok or not obj then
+				d._highlightUnsupported = true
+				return nil
+			end
+			hl = obj
+			hl.Name = "ESP_Highlight"
+			hl.Adornee = character
+			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			hl.FillColor = d._color
+			hl.OutlineColor = d._color
+			hl.FillTransparency = ESP.Settings.highlightFillTransparency
+			hl.OutlineTransparency = ESP.Settings.highlightOutlineTransparency
+			hl.Enabled = false
+			hl.Parent = character
+			d.Highlight = hl
+			d._hlFillTrans = ESP.Settings.highlightFillTransparency
+			d._hlOutlineTrans = ESP.Settings.highlightOutlineTransparency
+		end
+		return hl
+	end
+
+	-- Cached drawing writers --------------------------------------------------
+
 	-- Only write Visible when it actually changes (each write triggers a redraw).
 	local function setVisible(d, key, state)
+		local obj = d[key]
+		if not obj then return end
 		if d._vis[key] ~= state then
 			d._vis[key] = state
-			d[key].Visible = state
+			obj.Visible = state
+		end
+	end
+
+	local function setPos(d, key, obj, x, y)
+		local c = d._pos[key]
+		if c then
+			if c[1] == x and c[2] == y then return end
+			c[1] = x
+			c[2] = y
+		else
+			d._pos[key] = { x, y }
+		end
+		obj.Position = Vector2_new(x, y)
+	end
+
+	local function setSize(d, key, obj, w, h)
+		local c = d._size[key]
+		if c then
+			if c[1] == w and c[2] == h then return end
+			c[1] = w
+			c[2] = h
+		else
+			d._size[key] = { w, h }
+		end
+		obj.Size = Vector2_new(w, h)
+	end
+
+	local function setSegment(cache, index, line, fx, fy, tx, ty)
+		local c = cache[index]
+		if c then
+			if c[1] ~= fx or c[2] ~= fy then
+				c[1] = fx
+				c[2] = fy
+				line.From = Vector2_new(fx, fy)
+			end
+			if c[3] ~= tx or c[4] ~= ty then
+				c[3] = tx
+				c[4] = ty
+				line.To = Vector2_new(tx, ty)
+			end
+		else
+			cache[index] = { fx, fy, tx, ty }
+			line.From = Vector2_new(fx, fy)
+			line.To = Vector2_new(tx, ty)
+		end
+	end
+
+	local function hideSkeleton(d)
+		if not d._skelShown then return end
+		d._skelShown = false
+		local vis = d._skelVis
+		local lines = d._skelLines
+		for i = 1, #lines do
+			if vis[i] then
+				vis[i] = false
+				lines[i].Visible = false
+			end
 		end
 	end
 
 	local function hideAll(d)
-		setVisible(d, "Box", false)
-		setVisible(d, "NameTag", false)
-		setVisible(d, "Distance", false)
-		setVisible(d, "HeadDot", false)
-		setVisible(d, "Tracer", false)
+		local vis = d._vis
+		for i = 1, #DRAWING_KEYS do
+			local key = DRAWING_KEYS[i]
+			if vis[key] then
+				vis[key] = false
+				local obj = d[key]
+				if obj then obj.Visible = false end
+			end
+		end
+
+		hideSkeleton(d)
+
+		if d._highlightOn then
+			d._highlightOn = false
+			if d.Highlight then d.Highlight.Enabled = false end
+		end
 	end
 
 	local function cleanupDrawings(target)
@@ -161,6 +410,13 @@ local function buildESP()
 				local obj = d[DRAWING_KEYS[i]]
 				if obj then obj:Destroy() end
 			end
+			local lines = d._skelLines
+			if lines then
+				for i = 1, #lines do
+					lines[i]:Destroy()
+				end
+			end
+			if d.Highlight then d.Highlight:Destroy() end
 			ESP.DrawingObjects[target] = nil
 		end
 	end
@@ -178,6 +434,58 @@ local function buildESP()
 			ESP.Connections[target] = nil
 		end
 	end
+
+	-- Player colors and team info ---------------------------------------------
+
+	local function applyPlayerColor(d, color)
+		if d._color == color then return end
+		d._color = color
+
+		d.Box.Color = color
+		d.NameTag.Color = color
+		d.HeadDot.Color = color
+		d.Tracer.Color = color
+
+		if d.BoxFill then d.BoxFill.Color = color end
+
+		local lines = d._skelLines
+		if lines then
+			for i = 1, #lines do
+				lines[i].Color = color
+			end
+		end
+
+		if d.Highlight then
+			d.Highlight.FillColor = color
+			d.Highlight.OutlineColor = color
+		end
+	end
+
+	local function refreshTeamState(player, d)
+		local team = player.Team
+
+		local text = team and team.Name or "No Team"
+		if d._teamText ~= text then
+			d._teamText = text
+			if d.TeamTag then d.TeamTag.Text = text end
+		end
+
+		local teamColor = team and team.TeamColor.Color or NO_TEAM_COLOR
+		if d._teamColor ~= teamColor then
+			d._teamColor = teamColor
+			if d.TeamTag then d.TeamTag.Color = teamColor end
+		end
+
+		if not d._customColor then
+			local color = d._baseColor
+			if ESP.Settings.playerTeamColors and team then
+				color = teamColor
+			end
+			applyPlayerColor(d, color)
+		end
+	end
+
+	-- Geometry / visibility ---------------------------------------------------
 
 	-- Projects the 8 corners of an oriented box and returns its screen-space AABB.
 	local function projectBox(cam, cf, size)
@@ -213,15 +521,158 @@ local function buildESP()
 		return minX - 2, minY - 2, maxX + 2, maxY + 2
 	end
 
+	local raycastParams
+	local function getRaycastParams()
+		if not raycastParams then
+			raycastParams = RaycastParams_new()
+			raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+			raycastParams.IgnoreWater = true
+		end
+		return raycastParams
+	end
+
+	local losFilter = {}
+	local function hasLineOfSight(cam, character, root, head, localCharacter)
+		local params = getRaycastParams()
+		losFilter[1] = localCharacter
+		losFilter[2] = character
+		params.FilterDescendantsInstances = losFilter
+
+		local origin = cam.Position
+		local dir = root.Position - origin
+		if not Workspace:Raycast(origin, dir, params) then
+			return true
+		end
+
+		if head and head.Parent then
+			dir = head.Position - origin
+			if not Workspace:Raycast(origin, dir, params) then
+				return true
+			end
+		end
+
+		return false
+	end
+
+	-- Skeletons ---------------------------------------------------------------
+
+	local function buildRig(character, names, pairsDef)
+		local parts = table_create(#names)
+		local count = 0
+
+		for i = 1, #names do
+			local part = character:FindFirstChild(names[i])
+			if part and part:IsA("BasePart") then
+				parts[i] = part
+				count = count + 1
+			else
+				parts[i] = false
+			end
+		end
+
+		if count < 2 then return nil end
+
+		local validPairs = {}
+		for i = 1, #pairsDef do
+			local pair = pairsDef[i]
+			if parts[pair[1]] and parts[pair[2]] then
+				validPairs[#validPairs + 1] = pair
+			end
+		end
+
+		if #validPairs == 0 then return nil end
+		return parts, validPairs, #names
+	end
+
+	local function resolveRig(character)
+		local parts, pairsList, count = buildRig(character, R15_NAMES, R15_PAIRS)
+		if pairsList then
+			return parts, pairsList, count
+		end
+		return buildRig(character, R6_NAMES, R6_PAIRS)
+	end
+
+	local function updateSkeleton(d, cam)
+		local parts = d._rigParts
+		if not parts then
+			hideSkeleton(d)
+			return
+		end
+
+		local sx, sy, sv = d._skelSX, d._skelSY, d._skelSV
+		for i = 1, d._rigPartCount do
+			local part = parts[i]
+			if part and part.Parent then
+				local sp, visible = cam:WorldToViewportPoint(part.Position)
+				if visible then
+					sx[i] = sp.X
+					sy[i] = sp.Y
+					sv[i] = true
+				else
+					sv[i] = false
+				end
+			else
+				sv[i] = false
+			end
+		end
+
+		local pairsList = d._rigPairs
+		local lines = d._skelLines
+		local vis = d._skelVis
+		local pairCount = #pairsList
+		local any = false
+		local thickness = ESP.Settings.Thickness
+
+		for i = 1, pairCount do
+			local pair = pairsList[i]
+			local a, b = pair[1], pair[2]
+			if sv[a] and sv[b] then
+				local line = lines[i]
+				if not line then
+					line = createTracer(d._color)
+					line.Thickness = thickness
+					lines[i] = line
+					vis[i] = false
+				end
+				setSegment(d._lineCache, i, line, sx[a], sy[a], sx[b], sy[b])
+				if vis[i] ~= true then
+					vis[i] = true
+					line.Visible = true
+				end
+				any = true
+			elseif vis[i] then
+				vis[i] = false
+				lines[i].Visible = false
+			end
+		end
+
+		-- Hide leftovers when the new character uses a rig with fewer bones.
+		for i = pairCount + 1, #lines do
+			if vis[i] then
+				vis[i] = false
+				lines[i].Visible = false
+			end
+		end
+
+		d._skelShown = any
+	end
+
 	-- Per-entity update -------------------------------------------------------
 
-	local function updatePlayer(player, d, cam, localPos, S)
+	local function updatePlayer(player, d, cam, localPos, S, localCharacter, localTeam)
 		local character = player.Character
 
 		-- Cache character references; only re-resolve when the character changes or
-		-- the cached root is missing/destroyed.
-		if d._character ~= character or (character and (not d._root or not d._root.Parent)) then
+		-- a cached part is missing/destroyed.
+		if d._character ~= character then
 			d._character = character
+			d._rigParts, d._rigPairs, d._rigPartCount = nil, nil, 0
+			d._rigNext = 0
+			if d.Highlight then
+				d.Highlight:Destroy()
+				d.Highlight = nil
+				d._highlightOn = false
+			end
 			if character then
 				d._humanoid = character:FindFirstChildOfClass("Humanoid")
 				d._root = character:FindFirstChild("HumanoidRootPart")
@@ -229,10 +680,19 @@ local function buildESP()
 			else
 				d._humanoid, d._root, d._head = nil, nil, nil
 			end
+		elseif character and (not d._root or not d._root.Parent or not d._humanoid or not d._head or not d._head.Parent) then
+			d._humanoid = character:FindFirstChildOfClass("Humanoid")
+			d._root = character:FindFirstChild("HumanoidRootPart")
+			d._head = character:FindFirstChild("Head")
 		end
 
 		local root, humanoid = d._root, d._humanoid
 		if not root or not root.Parent or not humanoid or humanoid.Health <= 0 then
+			hideAll(d)
+			return
+		end
+
+		if S.teamCheck and localTeam and player.Team == localTeam then
 			hideAll(d)
 			return
 		end
@@ -245,6 +705,21 @@ local function buildESP()
 			return
 		end
 
+		if S.wallCheck then
+			local now = os_clock()
+			if now >= d._wallNext then
+				d._wallNext = now + S.wallCheckInterval
+				d._wallVisible = hasLineOfSight(cam, character, root, d._head, localCharacter)
+			end
+			if not d._wallVisible then
+				hideAll(d)
+				return
+			end
+		elseif d._wallVisible ~= nil then
+			d._wallVisible = nil
+			d._wallNext = 0
+		end
+
 		local cf, size = character:GetBoundingBox()
 		local minX, minY, maxX, maxY = projectBox(cam, cf, size)
 		if not minX then
@@ -253,42 +728,219 @@ local function buildESP()
 		end
 
 		local centerX = (minX + maxX) * 0.5
+		local boxW, boxH = maxX - minX, maxY - minY
 
-		d.Box.Position = Vector2_new(minX, minY)
-		d.Box.Size = Vector2_new(maxX - minX, maxY - minY)
+		if S.playerBoxes then
+			setPos(d, "Box", d.Box, minX, minY)
+			setSize(d, "Box", d.Box, boxW, boxH)
+		end
 		setVisible(d, "Box", S.playerBoxes)
 
-		d.NameTag.Position = Vector2_new(centerX, minY - 20)
-		setVisible(d, "NameTag", S.playerNameTags)
-
-		local dist = math_floor(distance)
-		if dist ~= d._dist then
-			d._dist = dist
-			d.Distance.Text = "[" .. dist .. "m]"
+		if S.playerBoxFill then
+			local fill = ensureBoxFill(d, S.boxFillTransparency)
+			if d._boxFillTransparency ~= S.boxFillTransparency then
+				d._boxFillTransparency = S.boxFillTransparency
+				fill.Transparency = S.boxFillTransparency
+			end
+			setPos(d, "BoxFill", fill, minX, minY)
+			setSize(d, "BoxFill", fill, boxW, boxH)
+			setVisible(d, "BoxFill", true)
+		else
+			setVisible(d, "BoxFill", false)
 		end
-		d.Distance.Position = Vector2_new(centerX, maxY + 5)
-		setVisible(d, "Distance", S.playerDistances)
+
+		local nameY = minY - 20
+		if S.playerNameTags then
+			local name = S.playerDisplayNames and player.DisplayName or player.Name
+			if d._nameText ~= name then
+				d._nameText = name
+				d.NameTag.Text = name
+			end
+			setPos(d, "NameTag", d.NameTag, centerX, nameY)
+			setVisible(d, "NameTag", true)
+		else
+			setVisible(d, "NameTag", false)
+		end
+
+		if S.playerTeamNames then
+			local tag = d.TeamTag
+			if not tag then
+				tag = ensureText(d, "TeamTag", d._teamColor or NO_TEAM_COLOR, 12)
+				tag.Text = d._teamText or "No Team"
+			end
+			setPos(d, "TeamTag", tag, centerX, S.playerNameTags and (minY - 38) or nameY)
+			setVisible(d, "TeamTag", true)
+		else
+			setVisible(d, "TeamTag", false)
+		end
+
+		local belowY = maxY + 5
+		if S.playerDistances then
+			local dist = math_floor(distance)
+			if dist ~= d._dist then
+				d._dist = dist
+				d.Distance.Text = "[" .. dist .. "m]"
+			end
+			setPos(d, "Distance", d.Distance, centerX, belowY)
+			setVisible(d, "Distance", true)
+			belowY = belowY + 16
+		else
+			setVisible(d, "Distance", false)
+		end
+
+		if S.playerTools then
+			local tool = character:FindFirstChildOfClass("Tool")
+			local toolName = tool and tool.Name
+			if toolName then
+				local tag = d.ToolTag
+				if not tag then
+					tag = ensureText(d, "ToolTag", TOOL_COLOR, 12)
+					d.ToolTag = tag
+				end
+				if d._toolText ~= toolName then
+					d._toolText = toolName
+					tag.Text = toolName
+				end
+				setPos(d, "ToolTag", tag, centerX, belowY)
+				setVisible(d, "ToolTag", true)
+			else
+				setVisible(d, "ToolTag", false)
+			end
+			belowY = belowY + 16
+		else
+			setVisible(d, "ToolTag", false)
+		end
+
+		local health = humanoid.Health
+		if S.playerHealthText then
+			local hp = math_floor(health + 0.5)
+			local tag = d.HealthText
+			if not tag then
+				tag = ensureText(d, "HealthText", WHITE, 12)
+				d.HealthText = tag
+			end
+			if d._healthText ~= hp then
+				d._healthText = hp
+				tag.Text = hp .. " HP"
+			end
+			setPos(d, "HealthText", tag, centerX, belowY)
+			setVisible(d, "HealthText", true)
+		else
+			setVisible(d, "HealthText", false)
+		end
+
+		if S.playerHealthBars then
+			ensureHealthBars(d)
+			local maxHealth = humanoid.MaxHealth
+			local ratio = 0
+			if maxHealth > 0 then
+				ratio = math_clamp(health / maxHealth, 0, 1)
+			end
+
+			local barWidth = S.healthBarWidth
+			local barX = minX - S.healthBarOffset - barWidth
+
+			setPos(d, "HealthBarBG", d.HealthBarBG, barX, minY)
+			setSize(d, "HealthBarBG", d.HealthBarBG, barWidth, boxH)
+			setVisible(d, "HealthBarBG", true)
+
+			local fillH = boxH * ratio
+			if fillH > 0.5 then
+				local fill = d.HealthBarFill
+				setPos(d, "HealthBarFill", fill, barX, maxY - fillH)
+				setSize(d, "HealthBarFill", fill, barWidth, fillH)
+				setVisible(d, "HealthBarFill", true)
+
+				local colorIndex = 1
+				if ratio <= 0.25 then
+					colorIndex = 3
+				elseif ratio <= 0.5 then
+					colorIndex = 2
+				end
+				if d._healthColorIndex ~= colorIndex then
+					d._healthColorIndex = colorIndex
+					if colorIndex == 1 then
+						fill.Color = HEALTH_GREEN
+					elseif colorIndex == 2 then
+						fill.Color = HEALTH_YELLOW
+					else
+						fill.Color = HEALTH_RED
+					end
+				end
+			else
+				setVisible(d, "HealthBarFill", false)
+			end
+		else
+			setVisible(d, "HealthBarBG", false)
+			setVisible(d, "HealthBarFill", false)
+		end
 
 		if S.playerTracers then
 			local viewport = cam.ViewportSize
-			d.Tracer.From = Vector2_new(viewport.X * 0.5, viewport.Y)
-			d.Tracer.To = Vector2_new(centerX, minY)
+			setSegment(d._tracerCache, 1, d.Tracer, viewport.X * 0.5, viewport.Y, centerX, minY)
 			setVisible(d, "Tracer", true)
 		else
 			setVisible(d, "Tracer", false)
 		end
 
-		local head = d._head
-		if head and head.Parent then
-			local headScreen, headVisible = cam:WorldToViewportPoint(head.Position)
-			if headVisible then
-				d.HeadDot.Position = Vector2_new(headScreen.X, headScreen.Y)
-				setVisible(d, "HeadDot", S.playerHeadDots)
+		if S.playerHeadDots then
+			local head = d._head
+			if head and head.Parent then
+				local headScreen, headVisible = cam:WorldToViewportPoint(head.Position)
+				if headVisible then
+					setPos(d, "HeadDot", d.HeadDot, headScreen.X, headScreen.Y)
+					setVisible(d, "HeadDot", true)
+				else
+					setVisible(d, "HeadDot", false)
+				end
 			else
 				setVisible(d, "HeadDot", false)
 			end
 		else
 			setVisible(d, "HeadDot", false)
+		end
+
+		if S.playerSkeletons then
+			if not d._rigParts then
+				local now = os_clock()
+				if now >= d._rigNext then
+					d._rigNext = now + 1
+					local parts, pairsList, count = resolveRig(character)
+					if parts then
+						d._rigParts, d._rigPairs, d._rigPartCount = parts, pairsList, count
+						d._skelSX, d._skelSY, d._skelSV = {}, {}, {}
+					end
+				end
+			end
+			if d._rigParts then
+				updateSkeleton(d, cam)
+			else
+				hideSkeleton(d)
+			end
+		else
+			hideSkeleton(d)
+		end
+
+		if S.playerHighlights then
+			local hl = ensureHighlight(d, character)
+			if hl then
+				if d._hlFillTrans ~= S.highlightFillTransparency then
+					d._hlFillTrans = S.highlightFillTransparency
+					hl.FillTransparency = S.highlightFillTransparency
+				end
+				if d._hlOutlineTrans ~= S.highlightOutlineTransparency then
+					d._hlOutlineTrans = S.highlightOutlineTransparency
+					hl.OutlineTransparency = S.highlightOutlineTransparency
+				end
+				if not d._highlightOn then
+					d._highlightOn = true
+					hl.Enabled = true
+				end
+			end
+		elseif d.Highlight then
+			d.Highlight:Destroy()
+			d.Highlight = nil
+			d._highlightOn = false
 		end
 	end
 
@@ -313,35 +965,45 @@ local function buildESP()
 		end
 
 		local centerX = (minX + maxX) * 0.5
+		local boxW, boxH = maxX - minX, maxY - minY
 
-		d.Box.Position = Vector2_new(minX, minY)
-		d.Box.Size = Vector2_new(maxX - minX, maxY - minY)
+		if S.instanceBoxes then
+			setPos(d, "Box", d.Box, minX, minY)
+			setSize(d, "Box", d.Box, boxW, boxH)
+		end
 		setVisible(d, "Box", S.instanceBoxes)
 
-		d.NameTag.Position = Vector2_new(centerX, minY - 20)
+		if S.instanceNameTags then
+			setPos(d, "NameTag", d.NameTag, centerX, minY - 20)
+		end
 		setVisible(d, "NameTag", S.instanceNameTags)
 
-		local dist = math_floor(distance)
-		if dist ~= d._dist then
-			d._dist = dist
-			d.Distance.Text = "[" .. dist .. "m]"
+		if S.instanceDistances then
+			local dist = math_floor(distance)
+			if dist ~= d._dist then
+				d._dist = dist
+				d.Distance.Text = "[" .. dist .. "m]"
+			end
+			setPos(d, "Distance", d.Distance, centerX, maxY + 5)
 		end
-		d.Distance.Position = Vector2_new(centerX, maxY + 5)
 		setVisible(d, "Distance", S.instanceDistances)
 
 		if S.instanceTracers then
 			local viewport = cam.ViewportSize
-			d.Tracer.From = Vector2_new(viewport.X * 0.5, viewport.Y)
-			d.Tracer.To = Vector2_new(centerX, minY)
+			setSegment(d._tracerCache, 1, d.Tracer, viewport.X * 0.5, viewport.Y, centerX, minY)
 			setVisible(d, "Tracer", true)
 		else
 			setVisible(d, "Tracer", false)
 		end
 
-		local centerScreen, centerVisible = cam:WorldToViewportPoint(pp)
-		if centerVisible then
-			d.HeadDot.Position = Vector2_new(centerScreen.X, centerScreen.Y)
-			setVisible(d, "HeadDot", S.instanceHeadDots)
+		if S.instanceHeadDots then
+			local centerScreen, centerVisible = cam:WorldToViewportPoint(pp)
+			if centerVisible then
+				setPos(d, "HeadDot", d.HeadDot, centerScreen.X, centerScreen.Y)
+				setVisible(d, "HeadDot", true)
+			else
+				setVisible(d, "HeadDot", false)
+			end
 		else
 			setVisible(d, "HeadDot", false)
 		end
@@ -351,14 +1013,27 @@ local function buildESP()
 
 	function ESP:AddPlayer(player, color)
 		if not player or player == ESP_LocalPlayer then return end
-		if self.Players[player] then return end
+		if self.Players[player] then
+			if color then self:SetPlayerColor(player, color) end
+			return
+		end
 
-		color = color or Color3_new(1, 1, 1)
-
-		local d = createDrawings(color, Color3_new(1, 1, 1))
+		local baseColor = color or WHITE
+		local d = createDrawings(baseColor)
+		if color then
+			d._customColor = color
+			d._baseColor = color
+		else
+			d._baseColor = WHITE
+		end
 		d.NameTag.Text = player.Name
+		d._nameText = player.Name
+
 		self.DrawingObjects[player] = d
 		self.Players[player] = true
+
+		-- Populate team name/color and auto team color before the first frame.
+		refreshTeamState(player, d)
 
 		local conns = self.Connections[player]
 		if not conns then
@@ -376,6 +1051,11 @@ local function buildESP()
 			local current = self.DrawingObjects[player]
 			if current then hideAll(current) end
 		end))
+
+		table_insert(conns, player:GetPropertyChangedSignal("Team"):Connect(function()
+			local current = self.DrawingObjects[player]
+			if current then refreshTeamState(player, current) end
+		end))
 	end
 
 	function ESP:RemovePlayer(player)
@@ -387,13 +1067,21 @@ local function buildESP()
 	end
 
 	function ESP:SetPlayerColor(player, color)
+		if not color then return end
 		local d = self.DrawingObjects[player]
 		if not d then return end
-		if d.Box.Color == color then return end
-		d.Box.Color = color
-		d.NameTag.Color = color
-		d.HeadDot.Color = color
-		d.Tracer.Color = color
+		d._customColor = color
+		applyPlayerColor(d, color)
+	end
+
+	-- Re-applies automatic team colors to players that do not have a custom color.
+	function ESP:RefreshTeamColors()
+		for player in pairs(self.Players) do
+			local d = self.DrawingObjects[player]
+			if d and not d._customColor then
+				refreshTeamState(player, d)
+			end
+		end
 	end
 
 	-- Team tracking -----------------------------------------------------------
@@ -438,7 +1126,7 @@ local function buildESP()
 			end
 		end
 
-		color = color or Color3_new(1, 1, 1)
+		color = color or WHITE
 
 		local tracker = {
 			color = color,
@@ -450,7 +1138,12 @@ local function buildESP()
 		local function sync(player)
 			if player == ESP_LocalPlayer then return end
 			if predicate(player) then
-				self:AddPlayer(player, color)
+				if self.Players[player] then
+					-- Players are auto-tracked; just apply the team's color.
+					self:SetPlayerColor(player, color)
+				else
+					self:AddPlayer(player, color)
+				end
 			elseif self.Players[player] then
 				self:RemovePlayer(player)
 			end
@@ -535,9 +1228,9 @@ local function buildESP()
 
 		if not target:IsA("BasePart") or self.Instances[target] then return end
 
-		color = color or Color3_new(1, 1, 1)
+		color = color or WHITE
 
-		local d = createDrawings(color, color)
+		local d = createDrawings(color)
 		d.NameTag.Text = target:GetAttribute("ESPDisplayName") or target.Name
 		self.DrawingObjects[target] = d
 		self.Instances[target] = true
@@ -613,6 +1306,12 @@ local function buildESP()
 		for _, d in pairs(self.DrawingObjects) do
 			d.Box.Thickness = thickness
 			d.Tracer.Thickness = thickness
+			local lines = d._skelLines
+			if lines then
+				for i = 1, #lines do
+					lines[i].Thickness = thickness
+				end
+			end
 		end
 	end
 
@@ -642,6 +1341,7 @@ local function buildESP()
 
 	local lastUpdate = 0
 	local hidden = true
+	local lastTeamColors = ESP.Settings.playerTeamColors
 
 	local function hideEverything()
 		for _, d in pairs(ESP.DrawingObjects) do
@@ -679,21 +1379,31 @@ local function buildESP()
 		end
 
 		hidden = false
-		local localPos = localRoot.Position
 
-		local anyPlayer = S.playerBoxes or S.playerNameTags or S.playerDistances or S.playerHeadDots or S.playerTracers
+		if S.playerTeamColors ~= lastTeamColors then
+			lastTeamColors = S.playerTeamColors
+			ESP:RefreshTeamColors()
+		end
+
+		local localPos = localRoot.Position
+		local localTeam = ESP_LocalPlayer.Team
+
+		local anyPlayer = S.playerBoxes or S.playerBoxFill or S.playerNameTags or S.playerTeamNames
+			or S.playerSkeletons or S.playerHealthBars or S.playerHealthText or S.playerTools
+			or S.playerDistances or S.playerHeadDots or S.playerTracers or S.playerHighlights
 		for player in pairs(ESP.Players) do
 			local d = ESP.DrawingObjects[player]
 			if d then
 				if anyPlayer then
-					updatePlayer(player, d, cam, localPos, S)
+					updatePlayer(player, d, cam, localPos, S, localCharacter, localTeam)
 				else
 					hideAll(d)
 				end
 			end
 		end
 
-		local anyInstance = S.instanceBoxes or S.instanceNameTags or S.instanceDistances or S.instanceHeadDots or S.instanceTracers
+		local anyInstance = S.instanceBoxes or S.instanceNameTags or S.instanceDistances
+			or S.instanceHeadDots or S.instanceTracers
 		for part in pairs(ESP.Instances) do
 			local d = ESP.DrawingObjects[part]
 			if d then
