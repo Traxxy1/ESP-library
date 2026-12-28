@@ -39,6 +39,7 @@ local function buildESP()
 
 	local WHITE = Color3_new(1, 1, 1)
 	local BLACK = Color3_new(0, 0, 0)
+	local CRIMINAL_COLOR = Color3_new(1, 0, 0)
 	local NO_TEAM_COLOR = Color3_fromRGB(160, 160, 160)
 	local TOOL_COLOR = Color3_fromRGB(255, 220, 120)
 	local HEALTH_GREEN = Color3_fromRGB(60, 220, 90)
@@ -205,7 +206,13 @@ local function buildESP()
 			-- Player state.
 			_color = color,
 			_customColor = nil,
+			_trackerColor = nil,
 			_baseColor = WHITE,
+			_explicit = false,
+			_auto = false,
+			_trackers = {},
+			_wanted = false,
+			_hasTeam = false,
 			_teamText = nil,
 			_teamColor = nil,
 			_nameText = nil,
@@ -437,6 +444,14 @@ local function buildESP()
 
 	-- Player colors and team info ---------------------------------------------
 
+	-- ERLC has no Criminal team: a wanted player keeps their normal Team and
+	-- gets an "Is_Wanted" child instance. Treat them as Criminal everywhere.
+	local function isWanted(player)
+		if player:FindFirstChild("Is_Wanted") then return true end
+		local value = player:GetAttribute("Is_Wanted")
+		return value ~= nil and value ~= false
+	end
+
 	local function applyPlayerColor(d, color)
 		if d._color == color then return end
 		d._color = color
@@ -461,28 +476,62 @@ local function buildESP()
 		end
 	end
 
+	local function applyEffectiveColor(d)
+		local color = d._baseColor
+		if d._customColor then
+			color = d._customColor
+		elseif d._trackerColor then
+			color = d._trackerColor
+		elseif ESP.Settings.playerTeamColors then
+			if d._wanted then
+				color = CRIMINAL_COLOR
+			elseif d._hasTeam then
+				color = d._teamColor
+			end
+		end
+		applyPlayerColor(d, color)
+	end
+
+	local function refreshTrackerColor(player, d)
+		local trackerColor = nil
+		for trackerName in pairs(d._trackers) do
+			local tracker = ESP.TeamTrackers[trackerName]
+			if tracker then
+				trackerColor = tracker.color
+				break
+			end
+		end
+		d._trackerColor = trackerColor
+		applyEffectiveColor(d)
+	end
+
 	local function refreshTeamState(player, d)
 		local team = player.Team
+		local wanted = isWanted(player)
 
-		local text = team and team.Name or "No Team"
+		d._wanted = wanted
+		d._hasTeam = team ~= nil
+
+		local text, teamColor
+		if wanted then
+			text = "Criminal"
+			teamColor = CRIMINAL_COLOR
+		else
+			text = team and team.Name or "No Team"
+			teamColor = team and team.TeamColor.Color or NO_TEAM_COLOR
+		end
+
 		if d._teamText ~= text then
 			d._teamText = text
 			if d.TeamTag then d.TeamTag.Text = text end
 		end
 
-		local teamColor = team and team.TeamColor.Color or NO_TEAM_COLOR
 		if d._teamColor ~= teamColor then
 			d._teamColor = teamColor
 			if d.TeamTag then d.TeamTag.Color = teamColor end
 		end
 
-		if not d._customColor then
-			local color = d._baseColor
-			if ESP.Settings.playerTeamColors and team then
-				color = teamColor
-			end
-			applyPlayerColor(d, color)
-		end
+		applyEffectiveColor(d)
 	end
 
 	-- Geometry / visibility ---------------------------------------------------
@@ -659,7 +708,7 @@ local function buildESP()
 
 	-- Per-entity update -------------------------------------------------------
 
-	local function updatePlayer(player, d, cam, localPos, S, localCharacter, localTeam)
+	local function updatePlayer(player, d, cam, localPos, S, localCharacter, localTeam, localWanted)
 		local character = player.Character
 
 		-- Cache character references; only re-resolve when the character changes or
@@ -692,9 +741,19 @@ local function buildESP()
 			return
 		end
 
-		if S.teamCheck and localTeam and player.Team == localTeam then
-			hideAll(d)
-			return
+		if S.teamCheck then
+			local sameTeam = false
+			if d._wanted == localWanted then
+				if d._wanted then
+					sameTeam = true
+				elseif localTeam and player.Team == localTeam then
+					sameTeam = true
+				end
+			end
+			if sameTeam then
+				hideAll(d)
+				return
+			end
 		end
 
 		local rp = root.Position
@@ -1011,34 +1070,35 @@ local function buildESP()
 
 	-- Player management -------------------------------------------------------
 
-	function ESP:AddPlayer(player, color)
-		if not player or player == ESP_LocalPlayer then return end
-		if self.Players[player] then
-			if color then self:SetPlayerColor(player, color) end
-			return
-		end
+	local function addPlayerInternal(self, player, color, explicit, auto)
+		if not player or player == ESP_LocalPlayer then return nil end
+		if self.Players[player] then return self.DrawingObjects[player] end
 
 		local baseColor = color or WHITE
 		local d = createDrawings(baseColor)
-		if color then
-			d._customColor = color
-			d._baseColor = color
-		else
-			d._baseColor = WHITE
-		end
+		d._baseColor = baseColor
+		d._customColor = color or nil
+		d._explicit = explicit == true
+		d._auto = auto == true
+		d._trackers = {}
 		d.NameTag.Text = player.Name
 		d._nameText = player.Name
 
 		self.DrawingObjects[player] = d
 		self.Players[player] = true
 
-		-- Populate team name/color and auto team color before the first frame.
+		-- Populate team/wanted info and effective color before the first frame.
 		refreshTeamState(player, d)
 
 		local conns = self.Connections[player]
 		if not conns then
 			conns = {}
 			self.Connections[player] = conns
+		end
+
+		local function refreshCurrent()
+			local current = self.DrawingObjects[player]
+			if current then refreshTeamState(player, current) end
 		end
 
 		table_insert(conns, player.AncestryChanged:Connect(function(_, parent)
@@ -1052,10 +1112,30 @@ local function buildESP()
 			if current then hideAll(current) end
 		end))
 
-		table_insert(conns, player:GetPropertyChangedSignal("Team"):Connect(function()
-			local current = self.DrawingObjects[player]
-			if current then refreshTeamState(player, current) end
+		table_insert(conns, player:GetPropertyChangedSignal("Team"):Connect(refreshCurrent))
+
+		table_insert(conns, player.ChildAdded:Connect(function(child)
+			if child.Name == "Is_Wanted" then refreshCurrent() end
 		end))
+		table_insert(conns, player.ChildRemoved:Connect(function(child)
+			if child.Name == "Is_Wanted" then refreshCurrent() end
+		end))
+		if player.GetAttributeChangedSignal then
+			table_insert(conns, player:GetAttributeChangedSignal("Is_Wanted"):Connect(refreshCurrent))
+		end
+
+		return d
+	end
+
+	function ESP:AddPlayer(player, color)
+		if not player or player == ESP_LocalPlayer then return end
+		local d = self.DrawingObjects[player]
+		if d then
+			d._explicit = true
+			if color then self:SetPlayerColor(player, color) end
+			return d
+		end
+		return addPlayerInternal(self, player, color, true, false)
 	end
 
 	function ESP:RemovePlayer(player)
@@ -1091,20 +1171,17 @@ local function buildESP()
 		if self.TeamTrackers[teamName] then return end -- already tracking
 
 		local predicate
-		local trackWanted = false
 
 		if teamName == "Criminal" then
-			color = color or Color3_new(1, 0, 0)
-			trackWanted = true
+			color = color or CRIMINAL_COLOR
 			predicate = function(player)
-				return player:FindFirstChild("Is_Wanted") ~= nil
+				return isWanted(player)
 			end
 		elseif teamName == "Civilian" then
-			trackWanted = true
 			predicate = function(player)
-				return player.Team ~= nil
+				return not isWanted(player)
+					and player.Team ~= nil
 					and player.Team.Name == "Civilian"
-					and player:FindFirstChild("Is_Wanted") == nil
 			end
 		else
 			local teamObject
@@ -1122,7 +1199,7 @@ local function buildESP()
 				color = teamObject.TeamColor.Color
 			end
 			predicate = function(player)
-				return player.Team == teamObject
+				return not isWanted(player) and player.Team == teamObject
 			end
 		end
 
@@ -1137,15 +1214,23 @@ local function buildESP()
 
 		local function sync(player)
 			if player == ESP_LocalPlayer then return end
+
+			local d = self.DrawingObjects[player]
 			if predicate(player) then
-				if self.Players[player] then
-					-- Players are auto-tracked; just apply the team's color.
-					self:SetPlayerColor(player, color)
-				else
-					self:AddPlayer(player, color)
+				if not d then
+					d = addPlayerInternal(self, player, nil, false, false)
 				end
-			elseif self.Players[player] then
-				self:RemovePlayer(player)
+				if d then
+					d._trackers[teamName] = true
+					refreshTrackerColor(player, d)
+				end
+			elseif d then
+				d._trackers[teamName] = nil
+				if not d._explicit and next(d._trackers) == nil then
+					self:RemovePlayer(player)
+				else
+					refreshTrackerColor(player, d)
+				end
 			end
 		end
 
@@ -1164,12 +1249,16 @@ local function buildESP()
 				end)
 			end))
 
-			if trackWanted then
-				table_insert(conns, player.ChildAdded:Connect(function(child)
-					if child.Name == "Is_Wanted" then sync(player) end
-				end))
-				table_insert(conns, player.ChildRemoved:Connect(function(child)
-					if child.Name == "Is_Wanted" then sync(player) end
+			-- Every team classification can change when Is_Wanted is added/removed.
+			table_insert(conns, player.ChildAdded:Connect(function(child)
+				if child.Name == "Is_Wanted" then sync(player) end
+			end))
+			table_insert(conns, player.ChildRemoved:Connect(function(child)
+				if child.Name == "Is_Wanted" then sync(player) end
+			end))
+			if player.GetAttributeChangedSignal then
+				table_insert(conns, player:GetAttributeChangedSignal("Is_Wanted"):Connect(function()
+					sync(player)
 				end))
 			end
 
@@ -1205,8 +1294,24 @@ local function buildESP()
 				c:Disconnect()
 			end
 			tracker.playerConns[player] = nil
-			if tracker.predicate(player) and self.Players[player] then
-				self:RemovePlayer(player)
+
+			local d = self.DrawingObjects[player]
+			if d then
+				d._trackers[teamName] = nil
+				if not d._explicit and next(d._trackers) == nil then
+					self:RemovePlayer(player)
+				else
+					refreshTrackerColor(player, d)
+				end
+			end
+		end
+
+		-- Once no team filters remain, restore the default auto-tracked state.
+		if next(self.TeamTrackers) == nil then
+			for _, player in ipairs(ESP_Players:GetPlayers()) do
+				if player ~= ESP_LocalPlayer and not self.Players[player] then
+					addPlayerInternal(self, player, nil, false, true)
+				end
 			end
 		end
 	end
@@ -1331,10 +1436,12 @@ local function buildESP()
 	-- Auto-track every player so the ESP works as soon as it is enabled --------
 
 	for _, player in ipairs(ESP_Players:GetPlayers()) do
-		ESP:AddPlayer(player)
+		addPlayerInternal(ESP, player, nil, false, true)
 	end
 	ESP._global.autoAdd = ESP_Players.PlayerAdded:Connect(function(player)
-		ESP:AddPlayer(player)
+		if next(ESP.TeamTrackers) == nil then
+			addPlayerInternal(ESP, player, nil, false, true)
+		end
 	end)
 
 	-- Render loop -------------------------------------------------------------
@@ -1387,6 +1494,7 @@ local function buildESP()
 
 		local localPos = localRoot.Position
 		local localTeam = ESP_LocalPlayer.Team
+		local localWanted = isWanted(ESP_LocalPlayer)
 
 		local anyPlayer = S.playerBoxes or S.playerBoxFill or S.playerNameTags or S.playerTeamNames
 			or S.playerSkeletons or S.playerHealthBars or S.playerHealthText or S.playerTools
@@ -1395,7 +1503,7 @@ local function buildESP()
 			local d = ESP.DrawingObjects[player]
 			if d then
 				if anyPlayer then
-					updatePlayer(player, d, cam, localPos, S, localCharacter, localTeam)
+					updatePlayer(player, d, cam, localPos, S, localCharacter, localTeam, localWanted)
 				else
 					hideAll(d)
 				end
