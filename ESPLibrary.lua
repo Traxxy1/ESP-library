@@ -826,6 +826,7 @@ local function buildESP()
 		end
 
 		local nameY = minY - 20
+		local teamY = nameY - 12 -- team tag sits just above the name tag, not a full line higher
 		if S.playerNameTags then
 			local name = S.playerDisplayNames and player.DisplayName or player.Name
 			if d._nameText ~= name then
@@ -844,7 +845,7 @@ local function buildESP()
 				tag = ensureText(d, "TeamTag", d._teamColor or NO_TEAM_COLOR, 12)
 				tag.Text = d._teamText or "No Team"
 			end
-			setPos(d, "TeamTag", tag, centerX, S.playerNameTags and (minY - 38) or nameY)
+			setPos(d, "TeamTag", tag, centerX, S.playerNameTags and teamY or nameY)
 			setVisible(d, "TeamTag", true)
 		else
 			setVisible(d, "TeamTag", false)
