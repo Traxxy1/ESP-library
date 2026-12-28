@@ -258,7 +258,8 @@ local function buildESP()
 			obj = createDrawing("Square", {
 				Color = d._color,
 				Filled = true,
-				Transparency = transparency,
+				-- Drawing's Transparency is opacity-like: 1 = fully visible.
+				Transparency = 1 - transparency,
 				Visible = false,
 				ZIndex = 1,
 			})
@@ -274,14 +275,15 @@ local function buildESP()
 			d.HealthBarBG = createDrawing("Square", {
 				Color = BLACK,
 				Filled = true,
-				Transparency = 0.35,
+				-- Drawing's Transparency is opacity-like: 1 = fully visible.
+				Transparency = 0.65,
 				Visible = false,
 				ZIndex = 2,
 			})
 			d.HealthBarFill = createDrawing("Square", {
 				Color = HEALTH_GREEN,
 				Filled = true,
-				Transparency = 0,
+				Transparency = 1,
 				Visible = false,
 				ZIndex = 3,
 			})
@@ -799,7 +801,7 @@ local function buildESP()
 			local fill = ensureBoxFill(d, S.boxFillTransparency)
 			if d._boxFillTransparency ~= S.boxFillTransparency then
 				d._boxFillTransparency = S.boxFillTransparency
-				fill.Transparency = S.boxFillTransparency
+				fill.Transparency = 1 - S.boxFillTransparency
 			end
 			setPos(d, "BoxFill", fill, minX, minY)
 			setSize(d, "BoxFill", fill, boxW, boxH)
