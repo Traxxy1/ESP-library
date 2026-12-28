@@ -26,8 +26,6 @@ local function buildESP()
 	local math_huge = math.huge
 	local math_sqrt = math.sqrt
 	local math_clamp = math.clamp
-	local math_tan = math.tan
-	local math_rad = math.rad
 	local os_clock = os.clock
 	local table_create = table.create
 	local table_insert = table.insert
@@ -540,31 +538,7 @@ local function buildESP()
 
 	-- Geometry / visibility ---------------------------------------------------
 
-	-- Some games (including ERLC when aiming) render with a camera transform that
-	-- differs from Camera.CFrame, such as an over-the-shoulder offset. Project
-	-- with Camera:GetRenderCFrame() when it differs so the ESP follows the actual
-	-- rendered view instead of drifting off the player.
-	local projectionCF = nil
-	local useProjectionCF = false
-
 	local function worldToViewportPoint(cam, point)
-		if useProjectionCF and projectionCF then
-			local rel = projectionCF:PointToObjectSpace(point)
-			local depth = -rel.Z
-			if depth <= 0 then
-				return Vector2_new(0, 0), false
-			end
-
-			local viewport = cam.ViewportSize
-			local focal = (viewport.Y * 0.5) / math_tan(math_rad(cam.FieldOfView) * 0.5)
-			local x = viewport.X * 0.5 + (rel.X / depth) * focal
-			local y = viewport.Y * 0.5 - (rel.Y / depth) * focal
-			if x < 0 or x > viewport.X or y < 0 or y > viewport.Y then
-				return Vector2_new(x, y), false
-			end
-			return Vector2_new(x, y), true
-		end
-
 		return cam:WorldToViewportPoint(point)
 	end
 
@@ -1506,9 +1480,10 @@ local function buildESP()
 			lastUpdate = now
 		end
 
-		-- Re-read the camera every frame. Games can swap cameras or apply an
-		-- over-the-shoulder aim offset after RenderStepped; reading it here,
-		-- after the camera update, keeps the ESP aligned while aiming.
+		-- Re-read the camera every frame. ERLC's weapon controller edits
+		-- workspace.CurrentCamera.CFrame directly (recoil spring and aim offset)
+		-- from RenderStepped. PreRender fires after RenderStepped, so the camera
+		-- read here is the final one used to render the frame.
 		local cam = Workspace.CurrentCamera or camera
 		if cam then camera = cam end
 		local localCharacter = ESP_LocalPlayer.Character
@@ -1519,15 +1494,6 @@ local function buildESP()
 				hidden = true
 			end
 			return
-		end
-
-		useProjectionCF = false
-		if cam.GetRenderCFrame then
-			local ok, renderCF = pcall(cam.GetRenderCFrame, cam)
-			if ok and renderCF and renderCF ~= cam.CFrame then
-				projectionCF = renderCF
-				useProjectionCF = true
-			end
 		end
 
 		hidden = false
@@ -1569,9 +1535,14 @@ local function buildESP()
 		end
 	end
 
-	-- Run after the camera has updated (RenderStepped runs before the default
-	-- camera script), so aim-camera offsets are reflected in the projection.
-	if RunService.BindToRenderStep and Enum.RenderPriority then
+	-- Frame order: BindToRenderStep callbacks -> RenderStepped -> PreRender.
+	-- ERLC applies its aim/recoil camera changes in RenderStepped, so render on
+	-- PreRender to project with the camera CFrame actually used for the frame.
+	if RunService.PreRender then
+		ESP._global.render = RunService.PreRender:Connect(renderESP)
+	elseif RunService.RenderStepped then
+		ESP._global.render = RunService.RenderStepped:Connect(renderESP)
+	elseif RunService.BindToRenderStep and Enum.RenderPriority then
 		local bindName = "ERLC_ESP_Render"
 		RunService:BindToRenderStep(bindName, Enum.RenderPriority.Last.Value + 1, renderESP)
 		ESP._global.render = {
@@ -1579,8 +1550,6 @@ local function buildESP()
 				RunService:UnbindFromRenderStep(bindName)
 			end,
 		}
-	else
-		ESP._global.render = RunService.RenderStepped:Connect(renderESP)
 	end
 
 	return ESP
