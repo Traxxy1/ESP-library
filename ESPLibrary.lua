@@ -4,7 +4,8 @@
 -- Features:
 --   Players: boxes (+ optional fill), name tags, team names, skeletons (R6/R15),
 --            health bars, health text, held tool, head dots, distances, tracers,
---            Highlight chams, wall check, team check, team colors, display names.
+--            Highlight chams, wall check, team check, team colors, display names,
+--            hide selected teams/criminals.
 --   Instances: boxes, name tags, head dots, distances, tracers.
 --
 -- Performance notes:
@@ -93,6 +94,8 @@ local function buildESP()
 			highlightFillTransparency = 0.65,
 			highlightOutlineTransparency = 0,
 			teamCheck = false,              -- hide players on the local player's team
+			hiddenTeams = {},               -- set of team names to hide, e.g. hiddenTeams.Police = true.
+			                                -- Wanted players are classified as "Criminal"; unassigned as "No Team".
 			wallCheck = false,              -- hide players without line of sight
 			wallCheckInterval = 0.1,        -- seconds between raycasts per player
 			healthBarWidth = 3,
@@ -213,6 +216,7 @@ local function buildESP()
 			_trackers = {},
 			_wanted = false,
 			_hasTeam = false,
+			_teamKey = "No Team",
 			_teamText = nil,
 			_teamColor = nil,
 			_nameText = nil,
@@ -513,6 +517,7 @@ local function buildESP()
 
 		d._wanted = wanted
 		d._hasTeam = team ~= nil
+		d._teamKey = wanted and "Criminal" or (team and team.Name or "No Team")
 
 		local text, teamColor
 		if wanted then
@@ -715,6 +720,12 @@ local function buildESP()
 	-- Per-entity update -------------------------------------------------------
 
 	local function updatePlayer(player, d, cam, localPos, S, localCharacter, localTeam, localWanted)
+		local hiddenTeams = S.hiddenTeams
+		if hiddenTeams and hiddenTeams[d._teamKey] then
+			hideAll(d)
+			return
+		end
+
 		local character = player.Character
 
 		-- Cache character references; only re-resolve when the character changes or
@@ -1158,6 +1169,17 @@ local function buildESP()
 		if not d then return end
 		d._customColor = color
 		applyPlayerColor(d, color)
+	end
+
+	-- Hides or shows every player classified as teamName. Use "Criminal" for
+	-- wanted players and "No Team" for unassigned players.
+	function ESP:SetTeamHidden(teamName, hidden)
+		if not teamName then return end
+		if hidden then
+			self.Settings.hiddenTeams[teamName] = true
+		else
+			self.Settings.hiddenTeams[teamName] = nil
+		end
 	end
 
 	-- Re-applies automatic team colors to players that do not have a custom color.
