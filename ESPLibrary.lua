@@ -26,6 +26,8 @@ local function buildESP()
 	local math_huge = math.huge
 	local math_sqrt = math.sqrt
 	local math_clamp = math.clamp
+	local math_tan = math.tan
+	local math_rad = math.rad
 	local os_clock = os.clock
 	local table_create = table.create
 	local table_insert = table.insert
@@ -538,6 +540,34 @@ local function buildESP()
 
 	-- Geometry / visibility ---------------------------------------------------
 
+	-- Some games (including ERLC when aiming) render with a camera transform that
+	-- differs from Camera.CFrame, such as an over-the-shoulder offset. Project
+	-- with Camera:GetRenderCFrame() when it differs so the ESP follows the actual
+	-- rendered view instead of drifting off the player.
+	local projectionCF = nil
+	local useProjectionCF = false
+
+	local function worldToViewportPoint(cam, point)
+		if useProjectionCF and projectionCF then
+			local rel = projectionCF:PointToObjectSpace(point)
+			local depth = -rel.Z
+			if depth <= 0 then
+				return Vector2_new(0, 0), false
+			end
+
+			local viewport = cam.ViewportSize
+			local focal = (viewport.Y * 0.5) / math_tan(math_rad(cam.FieldOfView) * 0.5)
+			local x = viewport.X * 0.5 + (rel.X / depth) * focal
+			local y = viewport.Y * 0.5 - (rel.Y / depth) * focal
+			if x < 0 or x > viewport.X or y < 0 or y > viewport.Y then
+				return Vector2_new(x, y), false
+			end
+			return Vector2_new(x, y), true
+		end
+
+		return cam:WorldToViewportPoint(point)
+	end
+
 	-- Projects the 8 corners of an oriented box and returns its screen-space AABB.
 	local function projectBox(cam, cf, size)
 		local px, py, pz, r00, r01, r02, r10, r11, r12, r20, r21, r22 = cf:GetComponents()
@@ -555,7 +585,7 @@ local function buildESP()
 					local wx = px + r00 * ax + r01 * ay + r02 * az
 					local wy = py + r10 * ax + r11 * ay + r12 * az
 					local wz = pz + r20 * ax + r21 * ay + r22 * az
-					local sp, visible = cam:WorldToViewportPoint(Vector3_new(wx, wy, wz))
+					local sp, visible = worldToViewportPoint(cam, Vector3_new(wx, wy, wz))
 					if visible then
 						any = true
 						local x, y = sp.X, sp.Y
@@ -654,7 +684,7 @@ local function buildESP()
 		for i = 1, d._rigPartCount do
 			local part = parts[i]
 			if part and part.Parent then
-				local sp, visible = cam:WorldToViewportPoint(part.Position)
+				local sp, visible = worldToViewportPoint(cam, part.Position)
 				if visible then
 					sx[i] = sp.X
 					sy[i] = sp.Y
@@ -947,7 +977,7 @@ local function buildESP()
 		if S.playerHeadDots then
 			local head = d._head
 			if head and head.Parent then
-				local headScreen, headVisible = cam:WorldToViewportPoint(head.Position)
+				local headScreen, headVisible = worldToViewportPoint(cam, head.Position)
 				if headVisible then
 					setPos(d, "HeadDot", d.HeadDot, headScreen.X, headScreen.Y)
 					setVisible(d, "HeadDot", true)
@@ -1058,7 +1088,7 @@ local function buildESP()
 		end
 
 		if S.instanceHeadDots then
-			local centerScreen, centerVisible = cam:WorldToViewportPoint(pp)
+			local centerScreen, centerVisible = worldToViewportPoint(cam, pp)
 			if centerVisible then
 				setPos(d, "HeadDot", d.HeadDot, centerScreen.X, centerScreen.Y)
 				setVisible(d, "HeadDot", true)
@@ -1491,6 +1521,15 @@ local function buildESP()
 			return
 		end
 
+		useProjectionCF = false
+		if cam.GetRenderCFrame then
+			local ok, renderCF = pcall(cam.GetRenderCFrame, cam)
+			if ok and renderCF and renderCF ~= cam.CFrame then
+				projectionCF = renderCF
+				useProjectionCF = true
+			end
+		end
+
 		hidden = false
 
 		if S.playerTeamColors ~= lastTeamColors then
@@ -1534,7 +1573,7 @@ local function buildESP()
 	-- camera script), so aim-camera offsets are reflected in the projection.
 	if RunService.BindToRenderStep and Enum.RenderPriority then
 		local bindName = "ERLC_ESP_Render"
-		RunService:BindToRenderStep(bindName, Enum.RenderPriority.Last.Value, renderESP)
+		RunService:BindToRenderStep(bindName, Enum.RenderPriority.Last.Value + 1, renderESP)
 		ESP._global.render = {
 			Disconnect = function()
 				RunService:UnbindFromRenderStep(bindName)
