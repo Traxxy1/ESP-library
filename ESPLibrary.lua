@@ -3,9 +3,9 @@
 --
 -- Features:
 --   Players: boxes (+ optional fill), name tags, team names, skeletons (R6/R15),
---            health bars, health text, held tool, head dots, distances, tracers,
---            Highlight chams, wall check, team check, team colors, display names,
---            hide selected teams/criminals.
+--            health bars, health text, held tool, combat flag, head dots,
+--            distances, tracers, Highlight chams, wall check, team check,
+--            team colors, display names, hide selected teams/criminals.
 --   Instances: boxes, name tags, head dots, distances, tracers.
 --
 -- Performance notes:
@@ -35,6 +35,7 @@ local function buildESP()
 	local ESP_Players = game:GetService("Players")
 	local RunService = game:GetService("RunService")
 	local Teams = game:GetService("Teams")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
 	local Workspace = workspace
 	local ESP_LocalPlayer = ESP_Players.LocalPlayer
 
@@ -43,6 +44,7 @@ local function buildESP()
 	local CRIMINAL_COLOR = Color3_new(1, 0, 0)
 	local NO_TEAM_COLOR = Color3_fromRGB(160, 160, 160)
 	local TOOL_COLOR = Color3_fromRGB(255, 220, 120)
+	local COMBAT_COLOR = Color3_fromRGB(255, 140, 40)
 	local HEALTH_GREEN = Color3_fromRGB(60, 220, 90)
 	local HEALTH_YELLOW = Color3_fromRGB(255, 200, 60)
 	local HEALTH_RED = Color3_fromRGB(240, 60, 60)
@@ -87,6 +89,7 @@ local function buildESP()
 			playerHealthBars = true,
 			playerHealthText = false,
 			playerTools = false,            -- show equipped Tool name
+			playerCombatFlag = true,        -- show a COMBAT tag when holding or carrying a weapon
 			playerHeadDots = false,
 			playerDistances = true,
 			playerTracers = false,
@@ -180,7 +183,7 @@ local function buildESP()
 	end
 
 	local DRAWING_KEYS = {
-		"Box", "BoxFill", "NameTag", "TeamTag", "Distance", "ToolTag", "HealthText",
+		"Box", "BoxFill", "NameTag", "TeamTag", "CombatTag", "Distance", "ToolTag", "HealthText",
 		"HeadDot", "Tracer", "HealthBarBG", "HealthBarFill",
 	}
 
@@ -456,6 +459,56 @@ local function buildESP()
 		if player:FindFirstChild("Is_Wanted") then return true end
 		local value = player:GetAttribute("Is_Wanted")
 		return value ~= nil and value ~= false
+	end
+
+	-- Combat flag: a player is in combat while a weapon Tool is held in their
+	-- Character or carried in their Backpack. Weapon names come from the game's
+	-- ReplicatedStorage.Shared.WeaponStats modules plus melee gear; until that
+	-- folder replicates, any Tool counts.
+	local EXTRA_WEAPONS = { "Baseball Bat", "Hammer", "Knife", "Crowbar", "Taser" }
+	local weaponNames = nil
+	local weaponNamesNextCheck = 0
+
+	local function getWeaponNames()
+		if weaponNames then return weaponNames end
+		local now = os_clock()
+		if now < weaponNamesNextCheck then return nil end
+		weaponNamesNextCheck = now + 1
+
+		local shared = ReplicatedStorage:FindFirstChild("Shared")
+		local stats = shared and shared:FindFirstChild("WeaponStats")
+		if not stats then return nil end
+
+		local names = {}
+		local count = 0
+		for _, child in ipairs(stats:GetChildren()) do
+			if child:IsA("ModuleScript") then
+				names[child.Name] = true
+				count = count + 1
+			end
+		end
+		if count == 0 then return nil end
+		for i = 1, #EXTRA_WEAPONS do
+			names[EXTRA_WEAPONS[i]] = true
+		end
+		weaponNames = names
+		return names
+	end
+
+	local function containerHasWeapon(container, names)
+		if not container then return false end
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("Tool") and (names == nil or names[child.Name]) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function isArmed(player, character)
+		local names = getWeaponNames()
+		if containerHasWeapon(character, names) then return true end
+		return containerHasWeapon(player:FindFirstChildOfClass("Backpack"), names)
 	end
 
 	local function applyPlayerColor(d, color)
@@ -849,6 +902,21 @@ local function buildESP()
 			setVisible(d, "TeamTag", true)
 		else
 			setVisible(d, "TeamTag", false)
+		end
+
+		if S.playerCombatFlag and isArmed(player, character) then
+			local tag = d.CombatTag
+			if not tag then
+				tag = ensureText(d, "CombatTag", COMBAT_COLOR, 12)
+				tag.Text = "COMBAT"
+			end
+			local combatY = nameY
+			if S.playerNameTags then combatY = combatY - 12 end
+			if S.playerTeamNames then combatY = combatY - 12 end
+			setPos(d, "CombatTag", tag, centerX, combatY)
+			setVisible(d, "CombatTag", true)
+		else
+			setVisible(d, "CombatTag", false)
 		end
 
 		local belowY = maxY + 5
@@ -1533,8 +1601,9 @@ local function buildESP()
 		local localWanted = isWanted(ESP_LocalPlayer)
 
 		local anyPlayer = S.playerBoxes or S.playerBoxFill or S.playerNameTags or S.playerTeamNames
-			or S.playerSkeletons or S.playerHealthBars or S.playerHealthText or S.playerTools
-			or S.playerDistances or S.playerHeadDots or S.playerTracers or S.playerHighlights
+			or S.playerCombatFlag or S.playerSkeletons or S.playerHealthBars or S.playerHealthText
+			or S.playerTools or S.playerDistances or S.playerHeadDots or S.playerTracers
+			or S.playerHighlights
 		for player in pairs(ESP.Players) do
 			local d = ESP.DrawingObjects[player]
 			if d then
