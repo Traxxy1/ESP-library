@@ -17,6 +17,24 @@
 local function buildESP()
 	local Drawing_new = Drawing.new
 	local Fonts = Drawing.Fonts
+	-- Potassium draws Fonts.Plex with a blocky pixel font, so use a different
+	-- Drawing font there. Every other executor keeps Plex.
+	local function pickFont()
+		local name
+		if type(identifyexecutor) == "function" then
+			local ok, result = pcall(identifyexecutor)
+			if ok then name = result end
+		end
+		if type(name) ~= "string" and type(getexecutorname) == "function" then
+			local ok, result = pcall(getexecutorname)
+			if ok then name = result end
+		end
+		if type(name) == "string" and string.find(string.lower(name), "potassium", 1, true) then
+			return Fonts.System or Fonts.Monospace or Fonts.UI or Fonts.Plex
+		end
+		return Fonts.Plex or Fonts.UI or Fonts.System
+	end
+	local FONT = pickFont()
 	local Vector2_new = Vector2.new
 	local Vector3_new = Vector3.new
 	local Color3_new = Color3.new
@@ -152,7 +170,7 @@ local function buildESP()
 			Transparency = 1,
 			Color = color,
 			Size = size or 14,
-			Font = Fonts.Plex,
+			Font = FONT,
 			Center = true,
 			Outline = true,
 			OutlineColor = BLACK,
