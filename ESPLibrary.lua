@@ -8,15 +8,129 @@
 --            team colors, display names, hide selected teams/criminals.
 --   Instances: boxes, name tags, head dots, distances, tracers.
 --
+-- Text: all tags are drawn with a built-in stroke font (Hershey Simplex) using
+--   Drawing lines, so every executor shows the same glyphs instead of relying
+--   on executor-specific Drawing.Text fonts.
+--
 -- Performance notes:
 --   * Optional Drawing objects are created lazily, so disabled features allocate nothing.
 --   * Visible flags, positions, sizes, text, and line endpoints are cached so unchanged
 --     values never trigger a Drawing redraw.
 --   * Character parts, rig bones, and team info are resolved once and cached per player.
 
+-- Hershey Simplex stroke font (public domain), simplified so ESP text can be
+-- drawn from Drawing lines instead of Drawing.Text. Drawing.Text fonts are
+-- chosen by the executor (some, like Potassium, fall back to a blocky bitmap
+-- font), while line segments look the same everywhere.
+-- Each glyph: { leftBearing, rightBearing, x1, y1, x2, y2, ... } in font units.
+-- Cap top is y = -12, baseline is y = 9, descenders reach y = 16.
+local FONT_CAP_RATIO = 0.72   -- cap height in pixels per Size unit
+local FONT_UNITS = 21         -- cap height in font units
+local FONT_TOP = -12          -- y of the cap top in font units
+local FONT_SCALE = FONT_CAP_RATIO / FONT_UNITS
+
+local GLYPHS = {
+		[32] = { -8, 8 }, -- space
+		[33] = { -5, 5, 0, -12, 0, 2, 0.0, 7.5, 0.0, 8.5 }, -- !
+		[34] = { -8, 8, -4, -12, -4, -5, 4, -12, 4, -5 }, -- "
+		[35] = { -10, 11, 1, -16, -6, 16, 7, -16, 0, 16, -6, -3, 8, -3, -7, 3, 7, 3 }, -- #
+		[36] = { -10, 10, -2, -16, -2, 13, 2, -16, 2, 13, 7, -9, -2, -12, -2, -12, -7, -7, -7, -7, -3, -3, -3, -3, 6, 1, 6, 1, 7, 6, 7, 6, -2, 9, -2, 9, -7, 6 }, -- $
+		[37] = { -12, 12, 9, -12, -9, 9, -4, -12, -2, -8, -2, -8, -7, -5, -7, -5, -9, -9, -9, -9, -4, -12, -4, -12, 4, -10, 4, -10, 9, -12, 5, 2, 2, 7, 2, 7, 6, 9, 6, 9, 9, 4, 9, 4, 5, 2 }, -- %
+		[38] = { -13, 13, 10, -3, 8, -5, 8, -5, 0, 8, 0, 8, -8, 8, -8, 8, -10, 3, -10, 3, 1, -7, 1, -7, -2, -12, -2, -12, -5, -7, -5, -7, 7, 9, 7, 9, 10, 7 }, -- &
+		[39] = { -5, 5, 0, -10, -1, -6 }, -- '
+		[40] = { -7, 7, 4, -16, -3, -2, -3, -2, 0, 11, 0, 11, 4, 16 }, -- (
+		[41] = { -7, 7, -4, -16, 3, -2, 3, -2, 0, 11, 0, 11, -4, 16 }, -- )
+		[42] = { -8, 8, 0, -6, 0, 6, -5, -3, 5, 3, 5, -3, -5, 3 }, -- *
+		[43] = { -13, 13, 0, -9, 0, 9, -9, 0, 9, 0 }, -- +
+		[44] = { -4, 4, 1, 5, -1, 9 }, -- ,
+		[45] = { -13, 13, -9, 0, 9, 0 }, -- -
+		[46] = { -4, 4, 0.0, 4.5, 0.0, 5.5 }, -- .
+		[47] = { -11, 11, 9, -16, -9, 16 }, -- /
+		[48] = { -10, 10, -1, -12, -6, -8, -6, -8, -6, 5, -6, 5, -1, 9, -1, 9, 4, 8, 4, 8, 7, -3, 7, -3, 4, -11, 4, -11, -1, -12 }, -- 0
+		[49] = { -10, 10, -4, -8, 1, -12, 1, -12, 1, 9 }, -- 1
+		[50] = { -10, 10, -6, -7, -2, -12, -2, -12, 5, -10, 5, -10, 5, -4, 5, -4, -7, 9, -7, 9, 7, 9 }, -- 2
+		[51] = { -10, 10, -5, -12, 6, -12, 6, -12, 0, -4, 0, -4, 6, -2, 6, -2, 6, 6, 6, 6, -2, 9, -2, 9, -7, 5 }, -- 3
+		[52] = { -10, 10, 3, -12, -7, 2, -7, 2, 8, 2, 3, -12, 3, 9 }, -- 4
+		[53] = { -10, 10, 5, -12, -5, -12, -5, -12, -5, -4, -5, -4, 4, -4, 4, -4, 7, 3, 7, 3, 1, 9, 1, 9, -6, 7, -6, 7, -7, 5 }, -- 5
+		[54] = { -10, 10, 6, -9, 0, -12, 0, -12, -5, -8, -5, -8, -5, 6, -5, 6, 1, 9, 1, 9, 7, 3, 7, 3, 4, -3, 4, -3, -3, -3, -3, -3, -6, 2 }, -- 6
+		[55] = { -10, 10, 7, -12, -3, 9, -7, -12, 7, -12 }, -- 7
+		[56] = { -10, 10, -2, -12, -6, -9, -6, -9, -3, -4, -3, -4, 6, 0, 6, 0, 6, 7, 6, 7, -2, 9, -2, 9, -7, 5, -7, 5, -4, -2, -4, -2, 6, -7, 6, -7, 5, -11, 5, -11, -2, -12 }, -- 8
+		[57] = { -10, 10, 6, -5, 0, 1, 0, 1, -6, -2, -6, -2, -6, -9, -6, -9, 0, -12, 0, -12, 5, -9, 5, -9, 5, 5, 5, 5, 0, 9, 0, 9, -6, 6 }, -- 9
+		[58] = { -4, 4, 0.0, -2.5, 0.0, -1.5, 0.0, 4.5, 0.0, 5.5 }, -- :
+		[59] = { -4, 4, 0.0, -2.5, 0.0, -1.5, 1, 5, -1, 9 }, -- ;
+		[60] = { -12, 12, 8, -9, -8, 0, -8, 0, 8, 9 }, -- <
+		[61] = { -13, 13, -9, -3, 9, -3, -9, 3, 9, 3 }, -- =
+		[62] = { -12, 12, -8, -9, 8, 0, 8, 0, -8, 9 }, -- >
+		[63] = { -9, 9, -6, -7, -2, -12, -2, -12, 5, -10, 5, -10, 5, -4, 5, -4, 0, -1, 0, -1, 0, 2, 0.0, 7.5, 0.0, 8.5 }, -- ?
+		[64] = { -13, 14, 5, -4, -1, -7, -1, -7, -5, -2, -5, -2, -2, 4, -2, 4, 4, 1, -1, -7, -4, 1, -4, 1, -2, 4, 5, -7, 4, 3, 4, 3, 8, 4, 8, 4, 11, -3, 11, -3, 5, -11, 5, -11, -4, -11, -4, -11, -10, -3, -10, -3, -6, 7, -6, 7, 2, 9, 2, 9, 8, 6, 6, -7, 6, 4 }, -- @
+		[65] = { -9, 9, 0, -12, -8, 9, 0, -12, 8, 9, -5, 2, 5, 2 }, -- A
+		[66] = { -11, 10, -7, -12, -7, 9, -7, -12, 6, -10, 6, -10, 6, -4, 6, -4, 2, -2, -7, -2, 6, 0, 6, 0, 6, 7, 6, 7, -7, 9 }, -- B
+		[67] = { -10, 11, 8, -7, 3, -12, 3, -12, -5, -9, -5, -9, -7, 1, -7, 1, -1, 9, -1, 9, 7, 6, 7, 6, 8, 4 }, -- C
+		[68] = { -11, 10, -7, -12, -7, 9, -7, -12, 3, -11, 3, -11, 7, -4, 7, -4, 5, 6, 5, 6, 0, 9, 0, 9, -7, 9 }, -- D
+		[69] = { -10, 9, -6, -12, -6, 9, -6, -12, 7, -12, -6, -2, 2, -2, -6, 9, 7, 9 }, -- E
+		[70] = { -10, 8, -6, -12, -6, 9, -6, -12, 7, -12, -6, -2, 2, -2 }, -- F
+		[71] = { -10, 11, 8, -7, 3, -12, 3, -12, -5, -9, -5, -9, -7, 1, -7, 1, -1, 9, -1, 9, 7, 6, 7, 6, 8, 1, 3, 1, 8, 1 }, -- G
+		[72] = { -11, 11, -7, -12, -7, 9, 7, -12, 7, 9, -7, -2, 7, -2 }, -- H
+		[73] = { -4, 4, 0, -12, 0, 9 }, -- I
+		[74] = { -8, 8, 4, -12, 3, 7, 3, 7, -2, 9, -2, 9, -6, 4, -6, 4, -6, 2 }, -- J
+		[75] = { -11, 10, -7, -12, -7, 9, 7, -12, -7, 2, -2, -3, 7, 9 }, -- K
+		[76] = { -10, 7, -6, -12, -6, 9, -6, 9, 6, 9 }, -- L
+		[77] = { -12, 12, -8, -12, -8, 9, -8, -12, 0, 9, 8, -12, 0, 9, 8, -12, 8, 9 }, -- M
+		[78] = { -11, 11, -7, -12, -7, 9, -7, -12, 7, 9, 7, -12, 7, 9 }, -- N
+		[79] = { -11, 11, -2, -12, -8, -4, -8, -4, -6, 6, -6, 6, 2, 9, 2, 9, 8, 1, 8, 1, 6, -9, 6, -9, -2, -12 }, -- O
+		[80] = { -11, 10, -7, -12, -7, 9, -7, -12, 6, -10, 6, -10, 6, -3, 6, -3, -7, -1 }, -- P
+		[81] = { -11, 11, -2, -12, -8, -4, -8, -4, -6, 6, -6, 6, 2, 9, 2, 9, 8, 1, 8, 1, 6, -9, 6, -9, -2, -12, 1, 5, 7, 11 }, -- Q
+		[82] = { -11, 10, -7, -12, -7, 9, -7, -12, 6, -10, 6, -10, 6, -4, 6, -4, -7, -2, 0, -2, 7, 9 }, -- R
+		[83] = { -10, 10, 7, -9, -2, -12, -2, -12, -7, -7, -7, -7, -3, -3, -3, -3, 6, 1, 6, 1, 7, 6, 7, 6, -2, 9, -2, 9, -7, 6 }, -- S
+		[84] = { -8, 8, 0, -12, 0, 9, -7, -12, 7, -12 }, -- T
+		[85] = { -11, 11, -7, -12, -6, 6, -6, 6, 1, 9, 1, 9, 7, 3, 7, 3, 7, -12 }, -- U
+		[86] = { -9, 9, -8, -12, 0, 9, 8, -12, 0, 9 }, -- V
+		[87] = { -12, 12, -10, -12, -5, 9, 0, -12, -5, 9, 0, -12, 5, 9, 10, -12, 5, 9 }, -- W
+		[88] = { -10, 10, -7, -12, 7, 9, 7, -12, -7, 9 }, -- X
+		[89] = { -9, 9, -8, -12, 0, -2, 0, -2, 0, 9, 8, -12, 0, -2 }, -- Y
+		[90] = { -10, 10, 7, -12, -7, 9, -7, -12, 7, -12, -7, 9, 7, 9 }, -- Z
+		[91] = { -7, 7, -3, -16, -3, 16, -2, -16, -2, 16, -3, -16, 4, -16, -3, 16, 4, 16 }, -- [
+		[92] = { -7, 7, -7, -12, 7, 12 }, -- \
+		[93] = { -7, 7, 2, -16, 2, 16, 3, -16, 3, 16, -4, -16, 3, -16, -4, 16, 3, 16 }, -- ]
+		[94] = { -8, 8, 0, -14, -8, 0, 0, -14, 8, 0 }, -- ^
+		[95] = { -9, 9, -9, 16, 9, 16 }, -- _
+		[96] = { -4, 4, 1, -7, -1, -3 }, -- `
+		[97] = { -9, 10, 6, -5, 6, 9, 6, -2, -1, -5, -1, -5, -6, 1, -6, 1, -3, 8, -3, 8, 4, 8, 4, 8, 6, 6 }, -- a
+		[98] = { -10, 9, -6, -12, -6, 9, -6, -2, 1, -5, 1, -5, 6, 1, 6, 1, 3, 8, 3, 8, -4, 8, -4, 8, -6, 6 }, -- b
+		[99] = { -9, 9, 6, -2, -1, -5, -1, -5, -6, 1, -6, 1, -3, 8, -3, 8, 4, 8, 4, 8, 6, 6 }, -- c
+		[100] = { -9, 10, 6, -12, 6, 9, 6, -2, -1, -5, -1, -5, -6, 1, -6, 1, -3, 8, -3, 8, 4, 8, 4, 8, 6, 6 }, -- d
+		[101] = { -9, 9, -6, 1, 6, 1, 6, 1, 2, -5, 2, -5, -5, -2, -5, -2, -5, 6, -5, 6, 2, 9, 2, 9, 6, 6 }, -- e
+		[102] = { -5, 7, 5, -12, 1, -11, 1, -11, 0, 9, -3, -5, 4, -5 }, -- f
+		[103] = { -9, 10, 6, -5, 5, 14, 5, 14, -1, 16, -1, 16, -3, 15, 6, -2, -1, -5, -1, -5, -6, 1, -6, 1, -3, 8, -3, 8, 4, 8, 4, 8, 6, 6 }, -- g
+		[104] = { -9, 10, -5, -12, -5, 9, -5, -1, 3, -5, 3, -5, 6, -1, 6, -1, 6, 9 }, -- h
+		[105] = { -4, 4, 0.0, -12.5, 0.0, -11.5, 0, -5, 0, 9 }, -- i
+		[106] = { -5, 5, 1.0, -12.5, 1.0, -11.5, 1, -5, 0, 15, 0, 15, -4, 16 }, -- j
+		[107] = { -9, 8, -5, -12, -5, 9, 5, -5, -5, 5, -1, 1, 6, 9 }, -- k
+		[108] = { -4, 4, 0, -12, 0, 9 }, -- l
+		[109] = { -15, 15, -11, -5, -11, 9, -11, -1, -3, -5, -3, -5, 0, -1, 0, -1, 0, 9, 0, -1, 8, -5, 8, -5, 11, -1, 11, -1, 11, 9 }, -- m
+		[110] = { -9, 10, -5, -5, -5, 9, -5, -1, 3, -5, 3, -5, 6, -1, 6, -1, 6, 9 }, -- n
+		[111] = { -9, 10, -1, -5, -6, 1, -6, 1, -3, 8, -3, 8, 4, 8, 4, 8, 7, 1, 7, 1, 2, -5, 2, -5, -1, -5 }, -- o
+		[112] = { -10, 9, -6, -5, -6, 16, -6, -2, 1, -5, 1, -5, 6, 1, 6, 1, 3, 8, 3, 8, -4, 8, -4, 8, -6, 6 }, -- p
+		[113] = { -9, 10, 6, -5, 6, 16, 6, -2, -1, -5, -1, -5, -6, 1, -6, 1, -3, 8, -3, 8, 4, 8, 4, 8, 6, 6 }, -- q
+		[114] = { -7, 6, -3, -5, -3, 9, -3, 1, 2, -5, 2, -5, 5, -5 }, -- r
+		[115] = { -8, 9, 6, -2, -1, -5, -1, -5, -5, -2, -5, -2, 6, 5, 6, 5, 2, 9, 2, 9, -5, 6 }, -- s
+		[116] = { -5, 7, 0, -12, 1, 8, 1, 8, 5, 9, -3, -5, 4, -5 }, -- t
+		[117] = { -9, 10, -5, -5, -4, 8, -4, 8, 3, 8, 3, 8, 6, 5, 6, -5, 6, 9 }, -- u
+		[118] = { -8, 8, -6, -5, 0, 9, 6, -5, 0, 9 }, -- v
+		[119] = { -11, 11, -8, -5, -4, 9, 0, -5, -4, 9, 0, -5, 4, 9, 8, -5, 4, 9 }, -- w
+		[120] = { -8, 9, -5, -5, 6, 9, 6, -5, -5, 9 }, -- x
+		[121] = { -8, 8, -6, -5, 0, 9, 6, -5, -4, 15, -4, 15, -7, 16 }, -- y
+		[122] = { -8, 9, 6, -5, -5, 9, -5, -5, 6, -5, -5, 9, 6, 9 }, -- z
+		[123] = { -7, 7, 2, -16, -2, -10, -2, -10, 1, -3, 1, -3, -1, -1, 0, -15, 0, -9, 0, -9, 2, -4, 2, -4, -3, 0, -3, 0, 2, 4, 2, 4, -1, 13, -1, 13, 0, 15, -1, 1, 1, 5, 1, 5, -2, 12, -2, 12, 2, 16 }, -- {
+		[124] = { -4, 4, 0, -16, 0, 16 }, -- |
+		[125] = { -7, 7, -2, -16, 2, -10, 2, -10, -1, -3, -1, -3, 1, -1, 0, -15, 0, -9, 0, -9, -2, -4, -2, -4, 3, 0, 3, 0, -2, 4, -2, 4, 1, 13, 1, 13, 0, 15, 1, 1, -1, 5, -1, 5, 2, 12, 2, 12, -2, 16 }, -- }
+		[126] = { -12, 12, -9, 3, -6, -3, -6, -3, 6, 2, 6, 2, 9, -1, -9, 1, -4, -2, -4, -2, 6, 3, 6, 3, 9, -3 }, -- ~
+}
+local FALLBACK_GLYPH = GLYPHS[63]
+
 local function buildESP()
 	local Drawing_new = Drawing.new
-	local Fonts = Drawing.Fonts
+	local string_byte = string.byte
 	local Vector2_new = Vector2.new
 	local Vector3_new = Vector3.new
 	local Color3_new = Color3.new
@@ -146,18 +260,273 @@ local function buildESP()
 		})
 	end
 
+	-- Custom stroke text ------------------------------------------------------
+	-- Text is drawn from line segments using the stroke font above, so every
+	-- executor renders the same glyphs. Each segment has a dark outline line
+	-- underneath and a colored fill line on top. Lines are pooled per text
+	-- object and only repositioned when the text, size, or position changes.
+
+	local textLayouts = {}
+
+	local function getTextLayout(text)
+		local layout = textLayouts[text]
+		if layout then return layout end
+
+		local segs = {}
+		local n = 0
+		local count = 0
+		local pen = 0
+		local len = #text
+		local i = 1
+		while i <= len do
+			local b = string_byte(text, i)
+			i = i + 1
+			if b >= 128 then
+				-- One '?' per UTF-8 character: skip its continuation bytes.
+				while i <= len do
+					local nextByte = string_byte(text, i)
+					if nextByte < 128 or nextByte >= 192 then break end
+					i = i + 1
+				end
+				b = 63
+			end
+			local glyph = GLYPHS[b] or FALLBACK_GLYPH
+			local ox = pen - glyph[1]
+			for k = 3, #glyph, 4 do
+				segs[n + 1] = ox + glyph[k]
+				segs[n + 2] = glyph[k + 1] - FONT_TOP
+				segs[n + 3] = ox + glyph[k + 2]
+				segs[n + 4] = glyph[k + 3] - FONT_TOP
+				n = n + 4
+				count = count + 1
+			end
+			pen = pen + (glyph[2] - glyph[1])
+		end
+
+		layout = { width = pen, segs = segs, count = count }
+		textLayouts[text] = layout
+		return layout
+	end
+
+	local TextMethods = {}
+
+	local function textRender(self)
+		local layout = self._layout
+		if not layout then return end
+		local segs = layout.segs
+		local scale = self._size * FONT_SCALE
+		local left = self._x - layout.width * scale * 0.5
+		local top = self._y - self._size * FONT_CAP_RATIO * 0.5
+		local fill = self._fill
+		local outline = self._outline
+		local k = 1
+		for i = 1, layout.count do
+			local from = Vector2_new(left + segs[k] * scale, top + segs[k + 1] * scale)
+			local to = Vector2_new(left + segs[k + 2] * scale, top + segs[k + 3] * scale)
+			local f = fill[i]
+			f.From = from
+			f.To = to
+			local o = outline[i]
+			o.From = from
+			o.To = to
+			k = k + 4
+		end
+	end
+
+	local function textHide(self)
+		local shown = self._shown
+		if shown == 0 then return end
+		self._shown = 0
+		local fill = self._fill
+		local outline = self._outline
+		for i = 1, shown do
+			fill[i].Visible = false
+			outline[i].Visible = false
+		end
+	end
+
+	local function textShow(self)
+		local layout = self._layout
+		if not layout then return end
+		local count = layout.count
+		local fill = self._fill
+		local outline = self._outline
+		textRender(self)
+		for i = 1, count do
+			outline[i].Visible = true
+			fill[i].Visible = true
+		end
+		for i = count + 1, self._shown do
+			outline[i].Visible = false
+			fill[i].Visible = false
+		end
+		self._shown = count
+	end
+
+	local function textEnsurePool(self, count)
+		local lineCount = self._lineCount
+		if lineCount >= count then return end
+		local fill = self._fill
+		local outline = self._outline
+		local color = self._color
+		local transparency = self._transparency
+		local fillThickness = self._fillThickness
+		local outlineThickness = self._outlineThickness
+		local zindex = self._zindex
+		while lineCount < count do
+			lineCount = lineCount + 1
+			outline[lineCount] = createDrawing("Line", {
+				Visible = false,
+				Transparency = transparency,
+				Color = BLACK,
+				Thickness = outlineThickness,
+				ZIndex = zindex - 1,
+			})
+			fill[lineCount] = createDrawing("Line", {
+				Visible = false,
+				Transparency = transparency,
+				Color = color,
+				Thickness = fillThickness,
+				ZIndex = zindex,
+			})
+		end
+		self._lineCount = lineCount
+	end
+
+	local function textUpdateThickness(self)
+		local fillThickness = self._size * 0.1
+		if fillThickness < 1.2 then fillThickness = 1.2 end
+		local outlineThickness = fillThickness + 1.8
+		if self._fillThickness ~= fillThickness then
+			self._fillThickness = fillThickness
+			local fill = self._fill
+			for i = 1, self._lineCount do
+				fill[i].Thickness = fillThickness
+			end
+		end
+		if self._outlineThickness ~= outlineThickness then
+			self._outlineThickness = outlineThickness
+			local outline = self._outline
+			for i = 1, self._lineCount do
+				outline[i].Thickness = outlineThickness
+			end
+		end
+	end
+
+	local function textRebuild(self)
+		local layout = getTextLayout(self._text)
+		self._layout = layout
+		textUpdateThickness(self)
+		textEnsurePool(self, layout.count)
+		if self._visible then
+			textShow(self)
+		end
+	end
+
+	function TextMethods:Destroy()
+		local fill = self._fill
+		local outline = self._outline
+		for i = 1, self._lineCount do
+			fill[i]:Destroy()
+			outline[i]:Destroy()
+		end
+		self._fill = {}
+		self._outline = {}
+		self._lineCount = 0
+		self._shown = 0
+		self._layout = nil
+	end
+
+	function TextMethods:Remove()
+		self:Destroy()
+	end
+
+	local TextMT = {}
+
+	TextMT.__index = function(self, key)
+		local method = TextMethods[key]
+		if method then return method end
+		if key == "Text" then return self._text
+		elseif key == "Visible" then return self._visible
+		elseif key == "Color" then return self._color
+		elseif key == "Size" then return self._size
+		elseif key == "Position" then return Vector2_new(self._x, self._y)
+		elseif key == "Transparency" then return self._transparency
+		elseif key == "ZIndex" then return self._zindex
+		end
+		return nil
+	end
+
+	TextMT.__newindex = function(self, key, value)
+		if key == "Text" then
+			if value == nil then value = "" end
+			if type(value) ~= "string" then value = tostring(value) end
+			if self._text ~= value then
+				self._text = value
+				textRebuild(self)
+			end
+		elseif key == "Visible" then
+			value = value and true or false
+			if self._visible ~= value then
+				self._visible = value
+				if value then textShow(self) else textHide(self) end
+			end
+		elseif key == "Position" then
+			self._x = value.X
+			self._y = value.Y
+			if self._visible then textRender(self) end
+		elseif key == "Color" then
+			if self._color ~= value then
+				self._color = value
+				local fill = self._fill
+				for i = 1, self._lineCount do
+					fill[i].Color = value
+				end
+			end
+		elseif key == "Size" then
+			if self._size ~= value then
+				self._size = value
+				textRebuild(self)
+			end
+		elseif key == "ZIndex" then
+			self._zindex = value
+			local fill = self._fill
+			local outline = self._outline
+			for i = 1, self._lineCount do
+				fill[i].ZIndex = value
+				outline[i].ZIndex = value - 1
+			end
+		elseif key == "Transparency" then
+			self._transparency = value
+			local fill = self._fill
+			local outline = self._outline
+			for i = 1, self._lineCount do
+				fill[i].Transparency = value
+				outline[i].Transparency = value
+			end
+		end
+		-- Other Text properties (Font, Center, Outline, OutlineColor) are ignored:
+		-- the stroke font handles centering and outlining itself.
+	end
+
 	local function createText(color, size)
-		return createDrawing("Text", {
-			Visible = false,
-			Transparency = 1,
-			Color = color,
-			Size = size or 14,
-			Font = Fonts.Plex,
-			Center = true,
-			Outline = true,
-			OutlineColor = BLACK,
-			ZIndex = 3,
-		})
+		return setmetatable({
+			_text = "",
+			_visible = false,
+			_color = color,
+			_size = size or 14,
+			_transparency = 1,
+			_zindex = 3,
+			_x = 0,
+			_y = 0,
+			_layout = nil,
+			_fill = {},
+			_outline = {},
+			_lineCount = 0,
+			_shown = 0,
+			_fillThickness = 0,
+			_outlineThickness = 0,
+		}, TextMT)
 	end
 
 	local function createHeadDot(color)
