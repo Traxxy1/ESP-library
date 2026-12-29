@@ -30,7 +30,7 @@ local function buildESP()
 			if ok then name = result end
 		end
 		if type(name) == "string" and string.find(string.lower(name), "potassium", 1, true) then
-			return Fonts.System or Fonts.Monospace or Fonts.UI or Fonts.Plex
+			return Fonts.Monospace or Fonts.System or Fonts.UI or Fonts.Plex
 		end
 		return Fonts.Plex or Fonts.UI or Fonts.System
 	end
