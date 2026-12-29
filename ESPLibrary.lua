@@ -159,17 +159,23 @@ local function buildESP()
 	end
 
 	local function createText(color, size)
-		return createDrawing("Text", {
+		local obj = createDrawing("Text", {
 			Visible = false,
 			Transparency = 1,
 			Color = color,
 			Size = size or 14,
-			Font = getDrawingFont(),
 			Center = true,
 			Outline = true,
 			OutlineColor = BLACK,
 			ZIndex = 3,
 		})
+		-- Set Font separately so an executor that rejects the value still gets a
+		-- usable Text object with its default font.
+		local font = getDrawingFont()
+		if font ~= nil then
+			pcall(function() obj.Font = font end)
+		end
+		return obj
 	end
 
 	local function createHeadDot(color)
@@ -1543,14 +1549,45 @@ local function buildESP()
 		end
 	end
 
+	-- Some executors (Potassium) error when Font is assigned on an existing Text
+	-- object, so fall back to recreating the object with the new font and
+	-- copying its state over.
+	local TEXT_STATE_PROPS = {
+		"Text", "Color", "Size", "Position", "Center", "Outline", "OutlineColor",
+		"ZIndex", "Transparency", "Visible",
+	}
+
+	local function rebuildText(old, font)
+		local obj = Drawing_new("Text")
+		for i = 1, #TEXT_STATE_PROPS do
+			local prop = TEXT_STATE_PROPS[i]
+			local ok, value = pcall(function() return old[prop] end)
+			if ok then
+				pcall(function() obj[prop] = value end)
+			end
+		end
+		pcall(function() obj.Font = font end)
+		pcall(function() old:Destroy() end)
+		return obj
+	end
+
 	function ESP:SetFont(fontName)
-		if not Fonts or not Fonts[fontName] then return end
+		local font = Fonts and Fonts[fontName]
+		if font == nil then return end
 		self.Settings.font = fontName
-		local font = Fonts[fontName]
 		for _, d in pairs(self.DrawingObjects) do
 			for i = 1, #TEXT_KEYS do
-				local obj = d[TEXT_KEYS[i]]
-				if obj then obj.Font = font end
+				local key = TEXT_KEYS[i]
+				local obj = d[key]
+				if obj then
+					local ok = pcall(function() obj.Font = font end)
+					if not ok then
+						local visible = obj.Visible
+						local fresh = rebuildText(obj, font)
+						d[key] = fresh
+						if d._vis then d._vis[key] = visible end
+					end
+				end
 			end
 		end
 	end
