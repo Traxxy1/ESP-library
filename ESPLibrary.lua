@@ -17,24 +17,6 @@
 local function buildESP()
 	local Drawing_new = Drawing.new
 	local Fonts = Drawing.Fonts
-	-- Potassium draws Fonts.Plex with a blocky pixel font, so use a different
-	-- Drawing font there. Every other executor keeps Plex.
-	local function pickFont()
-		local name
-		if type(identifyexecutor) == "function" then
-			local ok, result = pcall(identifyexecutor)
-			if ok then name = result end
-		end
-		if type(name) ~= "string" and type(getexecutorname) == "function" then
-			local ok, result = pcall(getexecutorname)
-			if ok then name = result end
-		end
-		if type(name) == "string" and string.find(string.lower(name), "potassium", 1, true) then
-			return Fonts.Monospace or Fonts.System or Fonts.UI or Fonts.Plex
-		end
-		return Fonts.Plex or Fonts.UI or Fonts.System
-	end
-	local FONT = pickFont()
 	local Vector2_new = Vector2.new
 	local Vector3_new = Vector3.new
 	local Color3_new = Color3.new
@@ -99,6 +81,7 @@ local function buildESP()
 			playerBoxes = true,
 			playerBoxFill = false,          -- filled box behind the outline
 			boxFillTransparency = 0.75,
+			font = "Plex",                  -- Drawing.Fonts name: "Plex", "System", "Monospace" or "UI"
 			playerNameTags = true,
 			playerDisplayNames = false,     -- use DisplayName instead of Name
 			playerTeamNames = true,
@@ -146,6 +129,17 @@ local function buildESP()
 
 	-- Drawing helpers ---------------------------------------------------------
 
+	-- Drawing.Fonts entry for the current ESP.Settings.font name. Executors
+	-- render these fonts differently (Potassium draws Plex as a pixel font), so
+	-- the font is selectable instead of hardcoded.
+	local function getDrawingFont()
+		local font = Fonts and Fonts[ESP.Settings.font]
+		if font == nil and Fonts then
+			font = Fonts.Plex or Fonts.UI
+		end
+		return font
+	end
+
 	local function createDrawing(class, props)
 		local object = Drawing_new(class)
 		for prop, value in pairs(props) do
@@ -170,7 +164,7 @@ local function buildESP()
 			Transparency = 1,
 			Color = color,
 			Size = size or 14,
-			Font = FONT,
+			Font = getDrawingFont(),
 			Center = true,
 			Outline = true,
 			OutlineColor = BLACK,
@@ -204,6 +198,9 @@ local function buildESP()
 		"Box", "BoxFill", "NameTag", "TeamTag", "CombatTag", "Distance", "ToolTag", "HealthText",
 		"HeadDot", "Tracer", "HealthBarBG", "HealthBarFill",
 	}
+
+	-- Keys of the Drawing.Text objects in DrawingObjects.
+	local TEXT_KEYS = { "NameTag", "TeamTag", "CombatTag", "Distance", "ToolTag", "HealthText" }
 
 	local function createDrawings(color)
 		return {
@@ -1542,6 +1539,18 @@ local function buildESP()
 				for i = 1, #lines do
 					lines[i].Thickness = thickness
 				end
+			end
+		end
+	end
+
+	function ESP:SetFont(fontName)
+		if not Fonts or not Fonts[fontName] then return end
+		self.Settings.font = fontName
+		local font = Fonts[fontName]
+		for _, d in pairs(self.DrawingObjects) do
+			for i = 1, #TEXT_KEYS do
+				local obj = d[TEXT_KEYS[i]]
+				if obj then obj.Font = font end
 			end
 		end
 	end
