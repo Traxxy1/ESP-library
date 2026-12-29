@@ -511,6 +511,15 @@ local function buildESP()
 		return containerHasWeapon(player:FindFirstChildOfClass("Backpack"), names)
 	end
 
+	-- Combat flag: the game's CombatReady player attribute takes priority; if it
+	-- is not set, fall back to the weapon (Tool) check above.
+	local function isInCombat(player, character)
+		if player:GetAttribute("CombatReady") == true then
+			return true
+		end
+		return isArmed(player, character)
+	end
+
 	local function applyPlayerColor(d, color)
 		if d._color == color then return end
 		d._color = color
@@ -904,7 +913,7 @@ local function buildESP()
 			setVisible(d, "TeamTag", false)
 		end
 
-		if S.playerCombatFlag and isArmed(player, character) then
+		if S.playerCombatFlag and isInCombat(player, character) then
 			local tag = d.CombatTag
 			if not tag then
 				tag = ensureText(d, "CombatTag", COMBAT_COLOR, 12)
