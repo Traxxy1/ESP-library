@@ -336,7 +336,9 @@ local function buildESP()
 				return nil
 			end
 			hl = obj
-			hl.Name = "ESP_Highlight"
+			-- Default instance name: the Highlight is parented into the target's
+			-- character, so game scripts can see it; don't label it as ESP.
+			hl.Name = "Highlight"
 			hl.Adornee = character
 			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 			hl.FillColor = d._color
